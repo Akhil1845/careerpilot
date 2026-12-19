@@ -11,6 +11,7 @@ import { databaseHealth } from "@/lib/agents/dbintel";
 import { schedulerStatus } from "@/lib/scheduler";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 async function requireAdmin() {
   const user = await getSessionUser();

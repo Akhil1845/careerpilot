@@ -63,6 +63,10 @@ export async function runCronTick(opts: { triggeredBy?: string; force?: boolean 
 /** Starts the in-process automation loop. Safe to call multiple times. */
 export function startScheduler(): void {
   if (g.__cpSchedulerStarted) return;
+  if (process.env.VERCEL === "1") {
+    console.log("[careerpilot:scheduler] serverless runtime detected (VERCEL=1); scheduled ticks run via /api/cron/tick.");
+    return;
+  }
   if (process.env.ENABLE_SCHEDULER === "false") {
     console.log("[careerpilot:scheduler] disabled via ENABLE_SCHEDULER=false");
     return;

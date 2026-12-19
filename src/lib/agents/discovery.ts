@@ -198,6 +198,183 @@ function chunk<T>(arr: T[], size: number): T[][] {
   return out;
 }
 
+async function processDiscoverySource(
+  src: typeof sources.$inferSelect,
+  pagesPerSource?: number,
+): Promise<SourceRunResult> {
+  const connector = CONNECTOR_BY_KEY.get(src.key);
+  const t0 = Date.now();
+  if (!connector) {
+    return { sourceKey: src.key, status: "unconfigured", detail: "No connector implementation registered.", fetched: 0, accepted: 0, rejected: 0, duplicates: 0, pages: 0, durationMs: 0 };
+  }
+  if (!connector.configured()) {
+    const detail = `Unconfigured. Required environment variables: ${connector.requiredEnv.join(", ") || "none"}`;
+    await db.update(sources).set({ status: "unconfigured", statusDetail: detail, lastRunAt: new Date() }).where(eq(sources.key, src.key));
+    return { sourceKey: src.key, status: "unconfigured", detail, fetched: 0, accepted: 0, rejected: 0, duplicates: 0, pages: 0, durationMs: 0 };
+  }
+
+  const maxPages = Math.max(1, Math.min(pagesPerSource ?? connector.maxPages, connector.maxPages));
+  const raws: RawOpportunity[] = [];
+  let pages = 0;
+  let pageError: string | null = null;
+  let blocked = false;
+  for (let page = 1; page <= maxPages; page += 1) {
+    try {
+      const res = await connector.fetchPage({ page });
+      pages += 1;
+      raws.push(...res.items);
+      if (!res.hasMore) break;
+    } catch (e) {
+      pageError = trimError(e);
+      if (e instanceof HttpFetchError && (e.status === 403 || e.status === 429 || e.status === 401)) blocked = true;
+      break;
+    }
+  }
+
+  if (raws.length === 0 && pageError) {
+    const status = blocked ? "blocked" : "error";
+    await db
+      .update(sources)
+      .set({
+        status,
+        statusDetail: blocked
+          ? `Provider refused access (${pageError}). Not bypassed — CareerPilot never circumvents access controls.`
+          : pageError,
+        lastRunAt: new Date(),
+        lastError: pageError,
+        consecutiveFailures: sql`${sources.consecutiveFailures} + 1`,
+      })
+      .where(eq(sources.key, src.key));
+    return { sourceKey: src.key, status, detail: pageError, fetched: 0, accepted: 0, rejected: 0, duplicates: 0, pages, durationMs: Date.now() - t0 };
+  }
+
+  const normalized: NormalizedOpportunity[] = [];
+  let rejected = 0;
+  for (const raw of raws) {
+    const n = normalizeOpportunity(connector, raw);
+    const gate = isRelevant(n);
+    if (gate.keep) normalized.push(n);
+    else rejected += 1;
+  }
+
+  const fps = [...new Set(normalized.map((n) => n.fingerprint))];
+  const existingByFp = new Map<string, number>();
+  for (const part of chunk(fps, CHUNK)) {
+    if (part.length === 0) continue;
+    const found = await db
+      .select({ id: opportunities.id, fingerprint: opportunities.fingerprint, sourceKey: opportunities.sourceKey })
+      .from(opportunities)
+      .where(inArray(opportunities.fingerprint, part));
+    for (const f of found) existingByFp.set(f.fingerprint, f.id);
+  }
+
+  const existingSourceIds = new Set<string>();
+  for (const part of chunk(normalized.map((n) => n.sourceId), CHUNK)) {
+    if (part.length === 0) continue;
+    const found = await db
+      .select({ sourceId: opportunities.sourceId })
+      .from(opportunities)
+      .where(and(eq(opportunities.sourceKey, src.key), inArray(opportunities.sourceId, part)));
+    for (const f of found) existingSourceIds.add(f.sourceId);
+  }
+
+  const seenInRun = new Set<string>();
+  const toWrite: (Omit<NormalizedOpportunity, "fingerprint"> & { fingerprint: string; duplicateOf: number | null })[] = [];
+  let duplicates = 0;
+  for (const n of normalized) {
+    if (seenInRun.has(n.sourceId)) {
+      duplicates += 1;
+      continue;
+    }
+    seenInRun.add(n.sourceId);
+    const fpOwner = existingByFp.get(n.fingerprint);
+    const isDuplicate = fpOwner !== undefined && !existingSourceIds.has(n.sourceId);
+    if (isDuplicate) duplicates += 1;
+    toWrite.push({ ...n, duplicateOf: isDuplicate ? fpOwner : null });
+  }
+
+  let accepted = 0;
+  const now = new Date();
+  const durationMs = Date.now() - t0;
+  const status: SourceRunResult["status"] = pageError ? "partial" : "ok";
+  try {
+    await db.transaction(async (tx) => {
+      for (const part of chunk(toWrite, 100)) {
+        if (part.length === 0) continue;
+        const res = await tx
+          .insert(opportunities)
+          .values(
+            part.map((p) => ({
+              ...p,
+              verificationStatus: "discovered",
+              verificationScore: 0,
+              isActive: true,
+              firstSeenAt: now,
+              lastSeenAt: now,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: [opportunities.sourceKey, opportunities.sourceId],
+            set: {
+              title: sql`excluded.title`,
+              company: sql`excluded.company`,
+              description: sql`excluded.description`,
+              externalUrl: sql`excluded.external_url`,
+              location: sql`excluded.location`,
+              remoteType: sql`excluded.remote_type`,
+              salaryText: sql`excluded.salary_text`,
+              salaryMin: sql`excluded.salary_min`,
+              salaryMax: sql`excluded.salary_max`,
+              postedAt: sql`excluded.posted_at`,
+              deadline: sql`excluded.deadline`,
+              requiredSkills: sql`excluded.required_skills`,
+              preferredSkills: sql`excluded.preferred_skills`,
+              tags: sql`excluded.tags`,
+              lastSeenAt: now,
+              isActive: sql`case when excluded.deadline is not null and excluded.deadline <= now() then false when ${opportunities.verificationStatus} = 'rejected' then false when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is not distinct from ${opportunities.externalUrl} then false else true end`,
+              verificationStatus: sql`case when excluded.deadline is not null and excluded.deadline <= now() then 'expired' when ${opportunities.verificationStatus} = 'rejected' then 'rejected' when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is not distinct from ${opportunities.externalUrl} then 'expired' when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is distinct from ${opportunities.externalUrl} then 'discovered' else ${opportunities.verificationStatus} end`,
+            },
+          })
+          .returning({ id: opportunities.id });
+        accepted += res.length;
+      }
+
+      await tx
+        .update(sources)
+        .set({
+          status,
+          statusDetail: pageError ? `Page fetch failed after ${pages} page(s): ${pageError}` : null,
+          lastRunAt: new Date(),
+          lastSuccessAt: new Date(),
+          lastError: pageError,
+          fetchedTotal: sql`${sources.fetchedTotal} + ${raws.length}`,
+          acceptedTotal: sql`${sources.acceptedTotal} + ${accepted}`,
+          rejectedTotal: sql`${sources.rejectedTotal} + ${rejected}`,
+          duplicateTotal: sql`${sources.duplicateTotal} + ${duplicates}`,
+          consecutiveFailures: pageError ? sql`${sources.consecutiveFailures} + 1` : 0,
+          avgDurationMs: durationMs,
+        })
+        .where(eq(sources.key, src.key));
+    });
+
+    return { sourceKey: src.key, status, detail: pageError ?? `${raws.length} listings fetched across ${pages} page(s).`, fetched: raws.length, accepted, rejected, duplicates, pages, durationMs };
+  } catch (dbErr) {
+    const errMsg = trimError(dbErr);
+    await db
+      .update(sources)
+      .set({
+        status: "error",
+        statusDetail: `Database batch error: ${errMsg}`,
+        lastRunAt: new Date(),
+        lastError: errMsg,
+        consecutiveFailures: sql`${sources.consecutiveFailures} + 1`,
+      })
+      .where(eq(sources.key, src.key))
+      .catch(() => undefined);
+    return { sourceKey: src.key, status: "error", detail: errMsg, fetched: raws.length, accepted: 0, rejected, duplicates, pages, durationMs: Date.now() - t0 };
+  }
+}
+
 /**
  * Internship Discovery Agent.
  * Fetches genuine listings from every enabled public source, normalises them,
@@ -217,186 +394,17 @@ export async function discoverOpportunities(opts: {
       const startedAt = Date.now();
       const rows = await db.select().from(sources);
       const selected = rows.filter((r) => r.enabled && (opts.sourceKeys?.length ? opts.sourceKeys.includes(r.key) : true));
-      const perSource: SourceRunResult[] = [];
+      const perSource: SourceRunResult[] = new Array(selected.length);
+      const concurrency = 4;
+      let cursor = 0;
 
-      for (const src of selected) {
-        const connector = CONNECTOR_BY_KEY.get(src.key);
-        const t0 = Date.now();
-        if (!connector) {
-          perSource.push({ sourceKey: src.key, status: "unconfigured", detail: "No connector implementation registered.", fetched: 0, accepted: 0, rejected: 0, duplicates: 0, pages: 0, durationMs: 0 });
-          continue;
+      const workers = Array.from({ length: Math.min(concurrency, selected.length) }, async () => {
+        while (cursor < selected.length) {
+          const idx = cursor++;
+          perSource[idx] = await processDiscoverySource(selected[idx]!, opts.pagesPerSource);
         }
-        if (!connector.configured()) {
-          const detail = `Unconfigured. Required environment variables: ${connector.requiredEnv.join(", ") || "none"}`;
-          await db.update(sources).set({ status: "unconfigured", statusDetail: detail, lastRunAt: new Date() }).where(eq(sources.key, src.key));
-          perSource.push({ sourceKey: src.key, status: "unconfigured", detail, fetched: 0, accepted: 0, rejected: 0, duplicates: 0, pages: 0, durationMs: 0 });
-          continue;
-        }
-
-        const maxPages = Math.max(1, Math.min(opts.pagesPerSource ?? connector.maxPages, connector.maxPages));
-        const raws: RawOpportunity[] = [];
-        let pages = 0;
-        let pageError: string | null = null;
-        let blocked = false;
-        for (let page = 1; page <= maxPages; page += 1) {
-          try {
-            const res = await connector.fetchPage({ page });
-            pages += 1;
-            raws.push(...res.items);
-            if (!res.hasMore) break;
-          } catch (e) {
-            pageError = trimError(e);
-            if (e instanceof HttpFetchError && (e.status === 403 || e.status === 429 || e.status === 401)) blocked = true;
-            break;
-          }
-        }
-
-        if (raws.length === 0 && pageError) {
-          const status = blocked ? "blocked" : "error";
-          await db
-            .update(sources)
-            .set({
-              status,
-              statusDetail: blocked
-                ? `Provider refused access (${pageError}). Not bypassed — CareerPilot never circumvents access controls.`
-                : pageError,
-              lastRunAt: new Date(),
-              lastError: pageError,
-              consecutiveFailures: sql`${sources.consecutiveFailures} + 1`,
-            })
-            .where(eq(sources.key, src.key));
-          perSource.push({ sourceKey: src.key, status, detail: pageError, fetched: 0, accepted: 0, rejected: 0, duplicates: 0, pages, durationMs: Date.now() - t0 });
-          continue;
-        }
-
-        // normalise + relevance gate
-        const normalized: NormalizedOpportunity[] = [];
-        let rejected = 0;
-        for (const raw of raws) {
-          const n = normalizeOpportunity(connector, raw);
-          const gate = isRelevant(n);
-          if (gate.keep) normalized.push(n);
-          else rejected += 1;
-        }
-
-        // duplicate fingerprints already stored (from any source)
-        const fps = [...new Set(normalized.map((n) => n.fingerprint))];
-        const existingByFp = new Map<string, number>();
-        for (const part of chunk(fps, CHUNK)) {
-          if (part.length === 0) continue;
-          const found = await db
-            .select({ id: opportunities.id, fingerprint: opportunities.fingerprint, sourceKey: opportunities.sourceKey })
-            .from(opportunities)
-            .where(inArray(opportunities.fingerprint, part));
-          for (const f of found) existingByFp.set(f.fingerprint, f.id);
-        }
-        // also map (sourceKey, sourceId) already stored
-        const existingSourceIds = new Set<string>();
-        for (const part of chunk(normalized.map((n) => n.sourceId), CHUNK)) {
-          if (part.length === 0) continue;
-          const found = await db
-            .select({ sourceId: opportunities.sourceId })
-            .from(opportunities)
-            .where(and(eq(opportunities.sourceKey, src.key), inArray(opportunities.sourceId, part)));
-          for (const f of found) existingSourceIds.add(f.sourceId);
-        }
-
-        const seenInRun = new Set<string>();
-        const toWrite: (Omit<NormalizedOpportunity, "fingerprint"> & { fingerprint: string; duplicateOf: number | null })[] = [];
-        let duplicates = 0;
-        for (const n of normalized) {
-          if (seenInRun.has(n.sourceId)) {
-            duplicates += 1;
-            continue;
-          }
-          seenInRun.add(n.sourceId);
-          const fpOwner = existingByFp.get(n.fingerprint);
-          const isDuplicate = fpOwner !== undefined && !existingSourceIds.has(n.sourceId);
-          if (isDuplicate) duplicates += 1;
-          toWrite.push({ ...n, duplicateOf: isDuplicate ? fpOwner : null });
-        }
-
-        let accepted = 0;
-        const now = new Date();
-        const durationMs = Date.now() - t0;
-        const status: SourceRunResult["status"] = pageError ? "partial" : "ok";
-        try {
-          await db.transaction(async (tx) => {
-            for (const part of chunk(toWrite, 100)) {
-              if (part.length === 0) continue;
-              const res = await tx
-                .insert(opportunities)
-                .values(
-                  part.map((p) => ({
-                    ...p,
-                    verificationStatus: "discovered",
-                    verificationScore: 0,
-                    isActive: true,
-                    firstSeenAt: now,
-                    lastSeenAt: now,
-                  })),
-                )
-                .onConflictDoUpdate({
-                  target: [opportunities.sourceKey, opportunities.sourceId],
-                  set: {
-                    title: sql`excluded.title`,
-                    company: sql`excluded.company`,
-                    description: sql`excluded.description`,
-                    externalUrl: sql`excluded.external_url`,
-                    location: sql`excluded.location`,
-                    remoteType: sql`excluded.remote_type`,
-                    salaryText: sql`excluded.salary_text`,
-                    salaryMin: sql`excluded.salary_min`,
-                    salaryMax: sql`excluded.salary_max`,
-                    postedAt: sql`excluded.posted_at`,
-                    deadline: sql`excluded.deadline`,
-                    requiredSkills: sql`excluded.required_skills`,
-                    preferredSkills: sql`excluded.preferred_skills`,
-                    tags: sql`excluded.tags`,
-                    lastSeenAt: now,
-                    isActive: sql`case when excluded.deadline is not null and excluded.deadline <= now() then false when ${opportunities.verificationStatus} = 'rejected' then false when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is not distinct from ${opportunities.externalUrl} then false else true end`,
-                    verificationStatus: sql`case when excluded.deadline is not null and excluded.deadline <= now() then 'expired' when ${opportunities.verificationStatus} = 'rejected' then 'rejected' when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is not distinct from ${opportunities.externalUrl} then 'expired' when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is distinct from ${opportunities.externalUrl} then 'discovered' else ${opportunities.verificationStatus} end`,
-                  },
-                })
-                .returning({ id: opportunities.id });
-              accepted += res.length;
-            }
-
-            await tx
-              .update(sources)
-              .set({
-                status,
-                statusDetail: pageError ? `Page fetch failed after ${pages} page(s): ${pageError}` : null,
-                lastRunAt: new Date(),
-                lastSuccessAt: new Date(),
-                lastError: pageError,
-                fetchedTotal: sql`${sources.fetchedTotal} + ${raws.length}`,
-                acceptedTotal: sql`${sources.acceptedTotal} + ${accepted}`,
-                rejectedTotal: sql`${sources.rejectedTotal} + ${rejected}`,
-                duplicateTotal: sql`${sources.duplicateTotal} + ${duplicates}`,
-                consecutiveFailures: pageError ? sql`${sources.consecutiveFailures} + 1` : 0,
-                avgDurationMs: durationMs,
-              })
-              .where(eq(sources.key, src.key));
-          });
-
-          perSource.push({ sourceKey: src.key, status, detail: pageError ?? `${raws.length} listings fetched across ${pages} page(s).`, fetched: raws.length, accepted, rejected, duplicates, pages, durationMs });
-        } catch (dbErr) {
-          const errMsg = trimError(dbErr);
-          await db
-            .update(sources)
-            .set({
-              status: "error",
-              statusDetail: `Database batch error: ${errMsg}`,
-              lastRunAt: new Date(),
-              lastError: errMsg,
-              consecutiveFailures: sql`${sources.consecutiveFailures} + 1`,
-            })
-            .where(eq(sources.key, src.key))
-            .catch(() => undefined);
-          perSource.push({ sourceKey: src.key, status: "error", detail: errMsg, fetched: raws.length, accepted: 0, rejected, duplicates, pages, durationMs: Date.now() - t0 });
-        }
-      }
+      });
+      await Promise.all(workers);
 
       const result: DiscoveryResult = {
         startedAt: new Date(startedAt).toISOString(),

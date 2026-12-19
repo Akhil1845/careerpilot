@@ -5,6 +5,7 @@ import { runCronTick, schedulerStatus } from "@/lib/scheduler";
 import { automationState } from "@/lib/agents/orchestrator";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function secretMatches(provided: string | null | undefined, expected: string): boolean {
   if (!provided) return false;

@@ -11,6 +11,7 @@ import { notifyHighMatches } from "@/lib/agents/notification";
 import { prepareApplication } from "@/lib/agents/application";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const APPLIED_STATUSES = ["applied", "assessment", "interview", "selected", "rejected"];
 
