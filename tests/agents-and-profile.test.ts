@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { computeCompletion } from "../src/lib/profile.ts";
-import { computeMatch } from "../src/lib/agents/matching.ts";
+import { computeMatch, degreesCompatible } from "../src/lib/agents/matching.ts";
 import { analyseListing, verifyOne } from "../src/lib/agents/verification.ts";
 import { isRelevant, normalizeOpportunity } from "../src/lib/agents/discovery.ts";
+import { analyzeResumeDeterministic } from "../src/lib/agents/resume.ts";
 import { parseBoardList, pickPrioritizedRows } from "../src/lib/agents/connectors.ts";
 import type { Opportunity, StudentProfile } from "../src/db/schema.ts";
 
@@ -109,6 +110,27 @@ describe("matching agent", () => {
     const expired = computeMatch(makeProfile(), makeOpportunity({ deadline: new Date(Date.now() - 86400_000) }), undefined);
     assert.equal(expired.eligibility, "not_eligible");
   });
+
+  it("handles degree compatibility without substring false positives and keeps unspecified education neutral", () => {
+    assert.equal(degreesCompatible("Bachelor's degree in CS", "B.Tech"), true);
+    assert.equal(degreesCompatible("Master's or PhD required", "B.Tech"), false);
+    assert.equal(degreesCompatible("Backend Systems Specialization", "BE"), true);
+
+    const unspecifiedEdu = computeMatch(
+      makeProfile({ technicalSkills: ["Java"], projects: [] }),
+      makeOpportunity({
+        degreeRequirement: null,
+        eligibility: null,
+        description: "Looking for a TypeScript and PostgreSQL developer.",
+        requiredSkills: ["TypeScript", "PostgreSQL"],
+        preferredSkills: ["Docker"],
+      }),
+      undefined,
+    );
+    assert.equal(unspecifiedEdu.breakdown.education, 8.3);
+    assert.equal(unspecifiedEdu.breakdown.skills, 0);
+    assert.ok(unspecifiedEdu.score < 40);
+  });
 });
 
 describe("verification agent heuristics", () => {
@@ -128,12 +150,15 @@ describe("verification agent heuristics", () => {
     assert.ok(codes.has("personal_email"));
   });
 
-  it("marks expired opportunities as expired", async () => {
+  it("marks expired opportunities as expired and flags invalid application URLs", async () => {
     const expired = await verifyOne(
       makeOpportunity({ deadline: new Date(Date.now() - 86400_000) }),
       { checkLink: false },
     );
     assert.equal(expired.status, "expired");
+
+    const invalidNotes = analyseListing(makeOpportunity({ externalUrl: "javascript:alert(1)" }));
+    assert.ok(invalidNotes.some((n) => n.code === "invalid_application_url" && n.level === "critical"));
   });
 });
 
@@ -172,6 +197,17 @@ describe("discovery relevance filter", () => {
       tags: ["Sales"],
     });
     assert.equal(isRelevant(sales).keep, false);
+
+    const xss = normalizeOpportunity(connectorStub, {
+      sourceId: "3",
+      url: "javascript:alert(1)",
+      companyLogoUrl: "javascript:alert(2)",
+      title: "Software Engineer Intern",
+      company: "Example",
+      description: "Build TypeScript services",
+    });
+    assert.equal(xss.companyLogoUrl, null);
+    assert.equal(isRelevant(xss).keep, false);
   });
 
   it("prioritizes internship/engineering roles and parses board token overrides", () => {
@@ -187,5 +223,26 @@ describe("discovery relevance filter", () => {
     const picked = pickPrioritizedRows(rows, (r) => r.title, (r) => r.date, 2);
     assert.equal(picked[0]?.title, "Software Engineer Intern");
     assert.equal(picked[1]?.title, "Backend Engineer");
+  });
+});
+
+describe("resume analyzer accuracy", () => {
+  it("reads sections past 60 lines and avoids 'to be' degree false positives", () => {
+    const fillerLines = Array.from({ length: 70 }, (_, i) => `- Built service module ${i + 1} with Java`).join("\n");
+    const resumeText = [
+      "Candidate Name",
+      "candidate@example.com | github.com/candidate",
+      "Summary",
+      "Final year engineering student expected to be graduating soon.",
+      "Projects",
+      fillerLines,
+      "Certifications",
+      "- AWS Certified Cloud Practitioner by Amazon Web Services",
+    ].join("\n");
+
+    const analyzed = analyzeResumeDeterministic(resumeText);
+    assert.equal(analyzed.education.degree, null);
+    assert.ok(analyzed.sectionsFound.includes("projects"));
+    assert.equal(analyzed.certifications.length, 1);
   });
 });

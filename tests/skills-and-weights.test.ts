@@ -33,4 +33,28 @@ describe("skills and domain classification", () => {
     assert.ok(skills.includes("PostgreSQL"));
     assert.equal(classifyDomain("Machine Learning Intern", "Build PyTorch and NLP pipelines"), "ai_ml");
   });
+
+  it("avoids substring false positives and handles single-letter skills and long resumes accurately", () => {
+    const clean = extractSkillsFromText("Send email with HTML and JavaScript forms. Proficient in Java. C++ and C# backend experience.");
+    assert.equal(clean.includes("Machine Learning"), false);
+    assert.equal(clean.includes("Java"), true);
+    assert.equal(clean.includes("JavaScript"), true);
+    assert.equal(clean.includes("HTML"), true);
+    assert.equal(clean.includes("C++"), true);
+    assert.equal(clean.includes("C#"), true);
+    assert.equal(clean.includes("C"), false);
+
+    const initials = extractSkillsFromText("Prepared by John C. Smith and A. R. Patel at R&D Labs.");
+    assert.equal(initials.includes("C"), false);
+    assert.equal(initials.includes("R"), false);
+
+    const explicitCR = extractSkillsFromText("Core languages: C, R, Python");
+    assert.equal(explicitCR.includes("C"), true);
+    assert.equal(explicitCR.includes("R"), true);
+    assert.equal(explicitCR.includes("Python"), true);
+
+    const longText = `${"Experience bullet line\n".repeat(3200)}\nAdditional stack: Kubernetes`;
+    assert.ok(longText.length > 60000);
+    assert.equal(extractSkillsFromText(longText).includes("Kubernetes"), true);
+  });
 });
