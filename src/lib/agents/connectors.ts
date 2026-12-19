@@ -76,7 +76,7 @@ const DEFAULT_GREENHOUSE_TOKENS = [
 ];
 const DEFAULT_LEVER_TOKENS = ["palantir"];
 const DEFAULT_ASHBY_BOARDS = ["openai", "notion", "linear", "perplexity", "ramp", "cohere", "elevenlabs", "supabase", "thoughtworks"];
-const DEFAULT_SMARTRECRUITERS_COMPANIES = ["BoschGroup", "ServiceNow", "Freshworks"];
+const DEFAULT_SMARTRECRUITERS_COMPANIES = ["BoschGroup", "ServiceNow", "Freshworks", "PhonePeLimited"];
 const DEFAULT_ENTERPRISE_QUERIES = [
   "Google OR Microsoft OR Amazon OR Adobe OR Apple OR NVIDIA software engineer intern",
   "Atlassian OR Intuit OR Oracle OR Salesforce OR Uber OR Netflix software engineer",
@@ -97,6 +97,7 @@ const COMPANY_DISPLAY_NAMES: Record<string, string> = {
   BoschGroup: "Bosch Group",
   ServiceNow: "ServiceNow",
   Freshworks: "Freshworks",
+  PhonePeLimited: "PhonePe",
 };
 
 const PRIORITY_ROLE_RE =
@@ -125,6 +126,39 @@ function formatCompanyName(token: string): string {
     COMPANY_DISPLAY_NAMES[token] ??
     token.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
   );
+}
+
+function xmlTagRaw(block: string, tag: string): string {
+  const m = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "i"));
+  return m?.[1] ?? "";
+}
+
+function xmlTagsRaw(block: string, tag: string): string[] {
+  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, "gi");
+  const out: string[] = [];
+  for (const m of block.matchAll(re)) {
+    if (m[1]) out.push(m[1]);
+  }
+  return out;
+}
+
+function decodeXmlText(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&amp;/g, "&")
+    .trim();
 }
 
 export function stripHtml(input: string | null | undefined): string {
@@ -181,8 +215,8 @@ async function getJson(url: string, headers: Record<string, string> = {}, retrie
   throw lastErr instanceof Error ? lastErr : new Error("Request failed");
 }
 
-async function getText(url: string, headers: Record<string, string> = {}): Promise<string> {
-  const res = await fetch(url, { headers: { "user-agent": UA, ...headers }, signal: AbortSignal.timeout(20_000), cache: "no-store" });
+async function getText(url: string, headers: Record<string, string> = {}, timeoutMs = 20_000): Promise<string> {
+  const res = await fetch(url, { headers: { "user-agent": UA, ...headers }, signal: AbortSignal.timeout(timeoutMs), cache: "no-store", redirect: "follow" });
   if (!res.ok) throw new HttpFetchError(res.status, `HTTP ${res.status} from ${new URL(url).host}`);
   return res.text();
 }
@@ -517,13 +551,13 @@ const ashby: Connector = {
 
 const smartrecruiters: Connector = {
   key: "smartrecruiters",
-  name: "SmartRecruiters Enterprise Boards (ServiceNow, Freshworks, Bosch Group)",
+  name: "SmartRecruiters Enterprise Boards (ServiceNow, Freshworks, PhonePe, Bosch Group)",
   kind: "board",
   homepage: "https://www.smartrecruiters.com/",
   docsUrl: "https://developers.smartrecruiters.com/",
   authRequirement: "none",
   requiredEnv: [],
-  permittedUseNote: "Official SmartRecruiters public Posting API (defaults include BoschGroup, ServiceNow, Freshworks; override with SMARTRECRUITERS_COMPANIES).",
+  permittedUseNote: "Official SmartRecruiters public Posting API (defaults include BoschGroup, ServiceNow, Freshworks, PhonePeLimited; override with SMARTRECRUITERS_COMPANIES).",
   maxPages: 1,
   configured: () => parseBoardList(process.env.SMARTRECRUITERS_COMPANIES, DEFAULT_SMARTRECRUITERS_COMPANIES).length > 0,
   async fetchPage() {
@@ -812,6 +846,251 @@ const usajobs: Connector = {
   },
 };
 
+/* ------------------------------ Google Careers (Public XML Feed) ------------------------------ */
+
+const GOOGLE_CAREERS_FEED_URL = "https://www.google.com/about/careers/applications/jobs/feed.xml";
+
+/** Parses Google & DeepMind's official public XML careers feed, prioritizing tech, intern, and India roles. */
+export function parseGoogleCareersFeed(xml: string, limit = 60): { items: RawOpportunity[]; fetched: number } {
+  type Candidate = {
+    sourceId: string;
+    url: string;
+    title: string;
+    company: string;
+    location: string | null;
+    remote: boolean;
+    employmentType: string | null;
+    postedAt: Date | null;
+    block: string;
+    categories: string[];
+    india: boolean;
+  };
+  const candidates: Candidate[] = [];
+  let fetched = 0;
+  let cursor = 0;
+
+  while (cursor < xml.length) {
+    const start = xml.indexOf("<job", cursor);
+    if (start === -1) break;
+    const afterTag = xml[start + 4];
+    if (afterTag !== ">" && !/\s/.test(afterTag ?? "")) {
+      cursor = start + 4;
+      continue;
+    }
+    const openEnd = xml.indexOf(">", start + 4);
+    const end = xml.indexOf("</job>", openEnd + 1);
+    if (openEnd === -1 || end === -1) break;
+    cursor = end + 6;
+    fetched += 1;
+
+    const block = xml.slice(openEnd + 1, end);
+    const url = decodeXmlText(xmlTagRaw(block, "url"));
+    const title = decodeXmlText(xmlTagRaw(block, "title"));
+    if (!url || !title) continue;
+
+    const categories = xmlTagsRaw(block, "category").map(decodeXmlText).filter(Boolean);
+    const catText = categories.join(" ");
+    if (!PRIORITY_ROLE_RE.test(title) && !/\b(software|engineering|developer|ai|ml|data|intern|research)\b/i.test(catText)) {
+      continue;
+    }
+
+    const jobId = decodeXmlText(xmlTagRaw(block, "jobid")) || url;
+    const employer = decodeXmlText(xmlTagRaw(block, "employer")) || "Google";
+    const company = /deepmind/i.test(employer) ? "Google DeepMind" : employer;
+
+    const locationsBlock = xmlTagRaw(block, "locations");
+    const locStrings: string[] = [];
+    let india = false;
+    for (const locBlock of xmlTagsRaw(locationsBlock, "location")) {
+      const city = decodeXmlText(xmlTagRaw(locBlock, "city"));
+      const state = decodeXmlText(xmlTagRaw(locBlock, "state"));
+      const country = decodeXmlText(xmlTagRaw(locBlock, "country"));
+      if (/\bindia\b/i.test(country) || /\b(bengaluru|bangalore|hyderabad|pune|mumbai|gurgaon|gurugram|noida|chennai)\b/i.test(city)) {
+        india = true;
+      }
+      const joined = [city, state, country].filter(Boolean).join(", ");
+      if (joined && !locStrings.includes(joined)) locStrings.push(joined);
+      if (locStrings.length >= 3) break;
+    }
+
+    const remoteTag = decodeXmlText(xmlTagRaw(block, "isRemote")).toLowerCase();
+    const remoteKind = decodeXmlText(xmlTagRaw(block, "remote")).toLowerCase();
+    const remote = remoteTag === "yes" || remoteKind === "remote";
+    const jobType = decodeXmlText(xmlTagRaw(block, "jobtype"));
+    const postedAt = toDate(decodeXmlText(xmlTagRaw(block, "published")));
+
+    candidates.push({
+      sourceId: jobId,
+      url,
+      title,
+      company,
+      location: locStrings.join(" / ") || null,
+      remote,
+      employmentType: jobType ? jobType.toLowerCase().replace(/_/g, " ") : null,
+      postedAt,
+      block,
+      categories,
+      india,
+    });
+  }
+
+  candidates.sort((a, b) => {
+    const aScore = (/\bintern/i.test(a.title) ? 4 : 0) + (a.india ? 2 : 0) + (PRIORITY_ROLE_RE.test(a.title) ? 1 : 0);
+    const bScore = (/\bintern/i.test(b.title) ? 4 : 0) + (b.india ? 2 : 0) + (PRIORITY_ROLE_RE.test(b.title) ? 1 : 0);
+    return bScore - aScore || (b.postedAt?.getTime() ?? 0) - (a.postedAt?.getTime() ?? 0);
+  });
+
+  const items = candidates.slice(0, limit).map((c) => ({
+    sourceId: c.sourceId,
+    url: c.url,
+    title: c.title,
+    company: c.company,
+    description: stripHtml(decodeXmlText(xmlTagRaw(c.block, "description"))),
+    location: c.location,
+    remote: c.remote,
+    employmentType: c.employmentType,
+    tags: c.categories,
+    postedAt: c.postedAt,
+  }));
+
+  return { items, fetched };
+}
+
+const googleCareers: Connector = {
+  key: "google_careers",
+  name: "Google & DeepMind Official Careers Feed",
+  kind: "feed",
+  homepage: "https://careers.google.com/",
+  docsUrl: GOOGLE_CAREERS_FEED_URL,
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Official public XML job feed published by Google Careers covering Google and Google DeepMind roles globally and in India. No API key required.",
+  maxPages: 1,
+  configured: () => true,
+  async fetchPage() {
+    const xml = await getText(GOOGLE_CAREERS_FEED_URL, { accept: "application/xml, text/xml" }, 45_000);
+    const { items, fetched } = parseGoogleCareersFeed(xml, 60);
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ Dev Global Jobs (Keyless Enterprise API) ------------------------------ */
+
+const DEFAULT_DEVGLOBAL_COMPANIES = ["Accenture", "Adobe", "Salesforce", "Atlassian"];
+
+const devglobaljobs: Connector = {
+  key: "devglobaljobs",
+  name: "Dev Global Jobs (Adobe, Accenture, Salesforce, Atlassian, India Tech)",
+  kind: "api",
+  homepage: "https://devglobaljobs.com",
+  docsUrl: "https://devglobaljobs.com/api/v1/jobs?limit=1",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Public free display API (120 req/min limit). Attribution link 'Powered by Dev Global Jobs' to https://devglobaljobs.com and original job URLs are displayed cleanly.",
+  maxPages: 1,
+  configured: () => true,
+  async fetchPage() {
+    const companies = parseBoardList(process.env.DEVGLOBALJOBS_COMPANIES, DEFAULT_DEVGLOBAL_COMPANIES);
+    const urls = [
+      "https://devglobaljobs.com/api/v1/jobs?country=IN&skillCategory=technology&limit=40",
+      "https://devglobaljobs.com/api/v1/jobs?search=software%20engineer%20intern&limit=35",
+      ...companies.map((c) => `https://devglobaljobs.com/api/v1/jobs?company=${encodeURIComponent(c)}&limit=35`),
+    ];
+
+    const dedup = new Map<string, Record<string, unknown>>();
+    let fetched = 0;
+    let succeeded = 0;
+    let lastErr: unknown = null;
+
+    for (const url of urls) {
+      try {
+        const json = (await getJson(url)) as { jobs?: unknown[] };
+        const rows = asArray(json.jobs) as Record<string, unknown>[];
+        fetched += rows.length;
+        succeeded += 1;
+        for (const o of rows) {
+          const key = str(o.id) || str(o.url);
+          if (key && !dedup.has(key)) dedup.set(key, o);
+        }
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    if (succeeded === 0 && lastErr) throw lastErr;
+
+    const prioritized = pickPrioritizedRows(
+      [...dedup.values()],
+      (o) => `${str(o.title)} ${str(o.organization)}`,
+      (o) => toDate(o.postedAt),
+      90,
+    );
+
+    const items = prioritized.map((o) => {
+      const location = [str(o.location), str(o.country)].filter(Boolean).join(", ") || null;
+      const jobType = str(o.jobType) || null;
+      return {
+        sourceId: str(o.id) || str(o.url),
+        url: str(o.url),
+        title: str(o.title),
+        company: str(o.organization) || "Unknown employer",
+        description: stripHtml(str(o.descriptionExcerpt)),
+        location,
+        remote: /\bremote\b/i.test(`${location ?? ""} ${jobType ?? ""}`),
+        employmentType: jobType,
+        salaryText: str(o.salary) || null,
+        tags: [str(o.skillCategory), str(o.category)].filter(Boolean),
+        postedAt: toDate(o.postedAt),
+        deadline: toDate(o.closingDate),
+      } satisfies RawOpportunity;
+    });
+
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ Himalayas Remote Jobs API ------------------------------ */
+
+const himalayas: Connector = {
+  key: "himalayas",
+  name: "Himalayas Remote Tech API",
+  kind: "api",
+  homepage: "https://himalayas.app/",
+  docsUrl: "https://himalayas.app/jobs/api?limit=50",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Public documented JSON endpoint published by Himalayas for remote tech job aggregation. No authentication required.",
+  maxPages: 1,
+  configured: () => true,
+  async fetchPage() {
+    const json = (await getJson("https://himalayas.app/jobs/api?limit=50")) as { jobs?: unknown[] };
+    const rows = asArray(json.jobs) as Record<string, unknown>[];
+    const items = pickPrioritizedRows(rows, (o) => str(o.title), (o) => toDate(o.pubDate), 50).map((o) => {
+      const restrictions = asArray(o.locationRestrictions).map(str).filter(Boolean);
+      const categories = asArray(o.categories).map(str).filter(Boolean);
+      const seniority = asArray(o.seniority).map(str).filter(Boolean);
+      return {
+        sourceId: str(o.guid) || str(o.applicationLink),
+        url: str(o.applicationLink) || str(o.guid),
+        title: str(o.title),
+        company: str(o.companyName) || str(o.companySlug) || "Himalayas Employer",
+        companyLogoUrl: str(o.companyLogo) || null,
+        description: stripHtml(str(o.description) || str(o.excerpt)),
+        location: restrictions.join(", ") || "Remote (Global)",
+        remote: true,
+        employmentType: str(o.employmentType) || null,
+        salaryMin: num(o.minSalary),
+        salaryMax: num(o.maxSalary),
+        currency: str(o.currency) || null,
+        tags: [...categories, ...seniority],
+        postedAt: toDate(o.pubDate),
+        deadline: toDate(o.expiryDate),
+      } satisfies RawOpportunity;
+    });
+    return { items, hasMore: false, fetched: rows.length };
+  },
+};
+
 /* ------------------------------ Generic RSS ------------------------------ */
 
 const rss: Connector = {
@@ -834,10 +1113,7 @@ const rss: Connector = {
       const blocks = xml.split(/<item[\s>]/i).slice(1);
       fetched += blocks.length;
       for (const block of blocks.slice(0, 60)) {
-        const pick = (tag: string) => {
-          const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i"));
-          return m ? stripHtml(m[1]!.replace(/<!\[CDATA\[|\]\]>/g, "")) : "";
-        };
+        const pick = (tag: string) => stripHtml(decodeXmlText(xmlTagRaw(block, tag)));
         const link = pick("link") || pick("guid");
         if (!link) continue;
         let host = "feed";
@@ -862,6 +1138,9 @@ const rss: Connector = {
 };
 
 export const CONNECTORS: Connector[] = [
+  googleCareers,
+  devglobaljobs,
+  himalayas,
   arbeitnow,
   remotive,
   remoteok,

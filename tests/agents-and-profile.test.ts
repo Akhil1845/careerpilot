@@ -5,7 +5,7 @@ import { computeMatch, degreesCompatible } from "../src/lib/agents/matching.ts";
 import { analyseListing, verifyOne } from "../src/lib/agents/verification.ts";
 import { isRelevant, normalizeOpportunity } from "../src/lib/agents/discovery.ts";
 import { analyzeResumeDeterministic } from "../src/lib/agents/resume.ts";
-import { parseBoardList, pickPrioritizedRows } from "../src/lib/agents/connectors.ts";
+import { CONNECTORS, parseBoardList, parseGoogleCareersFeed, pickPrioritizedRows } from "../src/lib/agents/connectors.ts";
 import type { Opportunity, StudentProfile } from "../src/db/schema.ts";
 
 function makeProfile(overrides: Partial<StudentProfile> = {}): StudentProfile {
@@ -244,5 +244,69 @@ describe("resume analyzer accuracy", () => {
     assert.equal(analyzed.education.degree, null);
     assert.ok(analyzed.sectionsFound.includes("projects"));
     assert.equal(analyzed.certifications.length, 1);
+  });
+});
+
+describe("keyless enterprise connectors", () => {
+  it("parses Google Careers XML feed with HTML-escaped descriptions and India/intern priority", () => {
+    const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <feed>
+      <job>
+        <published>2026-04-01T10:00:00Z</published>
+        <jobid>101</jobid>
+        <title>Financial Analyst &amp; Ops</title>
+        <description>&lt;p&gt;Finance team role&lt;/p&gt;</description>
+        <url>https://careers.google.com/jobs/results/101</url>
+        <jobtype>FULL_TIME</jobtype>
+        <employer>Google</employer>
+        <categories><category>Finance</category></categories>
+        <locations><location><city>Austin</city><state>TX</state><country>United States</country></location></locations>
+      </job>
+      <job>
+        <published>2026-04-05T10:00:00Z</published>
+        <jobid>102</jobid>
+        <title>Software Engineer, Cloud &amp; AI</title>
+        <description>&lt;p&gt;Build distributed systems with Java &amp;amp; Python.&lt;/p&gt;</description>
+        <url>https://careers.google.com/jobs/results/102</url>
+        <jobtype>FULL_TIME</jobtype>
+        <employer>Google</employer>
+        <categories><category>Software Engineering</category></categories>
+        <locations><location><city>Bengaluru</city><state>Karnataka</state><country>India</country></location></locations>
+        <isRemote>No</isRemote>
+      </job>
+      <job>
+        <published>2026-04-04T10:00:00Z</published>
+        <jobid>103</jobid>
+        <title>Research Scientist Intern</title>
+        <description>&lt;p&gt;ML research internship&lt;/p&gt;</description>
+        <url>https://careers.google.com/jobs/results/103</url>
+        <jobtype>INTERN</jobtype>
+        <employer>DeepMind</employer>
+        <categories><category>AI &amp; ML</category></categories>
+        <locations><location><city>London</city><country>United Kingdom</country></location></locations>
+        <isRemote>Yes</isRemote>
+      </job>
+    </feed>`;
+
+    const { items, fetched } = parseGoogleCareersFeed(sampleXml, 10);
+    assert.equal(fetched, 3);
+    assert.equal(items.length, 2);
+    assert.equal(items[0]?.title, "Research Scientist Intern");
+    assert.equal(items[0]?.company, "Google DeepMind");
+    assert.equal(items[0]?.remote, true);
+    assert.equal(items[1]?.title, "Software Engineer, Cloud & AI");
+    assert.equal(items[1]?.location, "Bengaluru, Karnataka, India");
+    assert.equal(items[1]?.description, "Build distributed systems with Java & Python.");
+  });
+
+  it("registers unique connector keys including keyless enterprise feeds", () => {
+    const keys = CONNECTORS.map((c) => c.key);
+    assert.equal(new Set(keys).size, keys.length);
+    for (const expectedKey of ["google_careers", "devglobaljobs", "himalayas", "smartrecruiters"]) {
+      const connector = CONNECTORS.find((c) => c.key === expectedKey);
+      assert.ok(connector, `Expected connector ${expectedKey}`);
+      assert.equal(connector.authRequirement, "none");
+      assert.equal(connector.configured(), true);
+    }
   });
 });
