@@ -32,7 +32,11 @@ export async function safeExternalFetch(rawUrl: string, init: RequestInit = {}, 
       const loc = res.headers.get("location");
       await res.body?.cancel().catch(() => undefined);
       if (!loc) return res;
-      current = new URL(loc, target.url).toString();
+      try {
+        current = new URL(loc, target.url).toString();
+      } catch {
+        throw new Error("Blocked malformed redirect URL");
+      }
       continue;
     }
     return res;

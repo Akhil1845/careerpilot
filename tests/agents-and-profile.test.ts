@@ -216,6 +216,17 @@ describe("discovery relevance filter", () => {
     });
     assert.equal(xss.companyLogoUrl, null);
     assert.equal(isRelevant(xss).keep, false);
+
+    const expired = normalizeOpportunity(connectorStub, {
+      sourceId: "4",
+      url: "https://example.com/4",
+      title: "Software Engineer Intern",
+      company: "Example",
+      description: "Build TypeScript services",
+      deadline: new Date(Date.now() - 86400_000),
+    });
+    assert.equal(isRelevant(expired).keep, false);
+    assert.equal(isRelevant(expired).reason, "deadline_passed");
   });
 
   it("prioritizes internship/engineering roles and parses board token overrides", () => {

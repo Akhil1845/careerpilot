@@ -154,9 +154,10 @@ export function normalizeOpportunity(c: Connector, raw: RawOpportunity): Normali
  * tie-breaker for internships. Non-tech roles (sales, marketing, finance,
  * recruiting, operations) are rejected and counted.
  */
-export function isRelevant(n: NormalizedOpportunity): { keep: boolean; reason?: string } {
+export function isRelevant(n: NormalizedOpportunity, now = new Date()): { keep: boolean; reason?: string } {
   if (!isSafeHttpUrl(n.externalUrl)) return { keep: false, reason: "missing_application_url" };
   if (!n.title || n.title === "Untitled") return { keep: false, reason: "missing_title" };
+  if (n.deadline && n.deadline.getTime() <= now.getTime()) return { keep: false, reason: "deadline_passed" };
   const titleInScope = TECH_TITLE_RE.test(n.title);
   if (n.opportunityType === "internship") {
     return titleInScope || TECH_DOMAINS.has(n.domain) ? { keep: true } : { keep: false, reason: "internship_outside_tech_scope" };
@@ -310,7 +311,7 @@ export async function discoverOpportunities(opts: {
           }
           seenInRun.add(n.sourceId);
           const fpOwner = existingByFp.get(n.fingerprint);
-          const isDuplicate = fpOwner !== undefined && fpOwner !== undefined && !existingSourceIds.has(n.sourceId);
+          const isDuplicate = fpOwner !== undefined && !existingSourceIds.has(n.sourceId);
           if (isDuplicate) duplicates += 1;
           toWrite.push({ ...n, duplicateOf: isDuplicate ? fpOwner : null });
         }
@@ -353,8 +354,8 @@ export async function discoverOpportunities(opts: {
                     preferredSkills: sql`excluded.preferred_skills`,
                     tags: sql`excluded.tags`,
                     lastSeenAt: now,
-                    isActive: true,
-                    verificationStatus: sql`case when ${opportunities.verificationStatus} in ('expired','rejected') then 'discovered' else ${opportunities.verificationStatus} end`,
+                    isActive: sql`case when excluded.deadline is not null and excluded.deadline <= now() then false when ${opportunities.verificationStatus} = 'rejected' then false when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is not distinct from ${opportunities.externalUrl} then false else true end`,
+                    verificationStatus: sql`case when excluded.deadline is not null and excluded.deadline <= now() then 'expired' when ${opportunities.verificationStatus} = 'rejected' then 'rejected' when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is not distinct from ${opportunities.externalUrl} then 'expired' when ${opportunities.verificationStatus} = 'expired' and excluded.external_url is distinct from ${opportunities.externalUrl} then 'discovered' else ${opportunities.verificationStatus} end`,
                   },
                 })
                 .returning({ id: opportunities.id });
