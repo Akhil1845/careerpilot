@@ -75,17 +75,24 @@ export async function parseResume(buffer: Buffer, mimeType: string, filename: st
     // basic magic-number check so renamed binaries are rejected early
     if (buffer.subarray(0, 5).toString("latin1") !== "%PDF-") throw new ResumeParseError("The file does not look like a valid PDF.");
     const { extractText, getDocumentProxy } = await import("unpdf");
-    const pdf = await getDocumentProxy(new Uint8Array(buffer));
-    const result = await extractText(pdf, { mergePages: true });
-    const text = Array.isArray(result.text) ? result.text.join("\n") : result.text;
-    const clean = sanitize(text ?? "");
+    let text = "";
+    let totalPages = 1;
+    try {
+      const pdf = await getDocumentProxy(new Uint8Array(buffer));
+      const result = await extractText(pdf, { mergePages: true });
+      text = Array.isArray(result.text) ? result.text.join("\n") : (result.text ?? "");
+      totalPages = result.totalPages ?? 1;
+    } catch {
+      throw new ResumeParseError("This PDF could not be read. It may be corrupted or password-protected.");
+    }
+    const clean = sanitize(text);
     if (clean.length >= 40) {
-      return { text: clean, kind: "pdf", pages: result.totalPages, ocrUsed: false };
+      return { text: clean, kind: "pdf", pages: totalPages, ocrUsed: false };
     }
     try {
-      const ocrClean = await ocrPdfBuffer(buffer, result.totalPages ?? 1);
+      const ocrClean = await ocrPdfBuffer(buffer, totalPages);
       if (ocrClean.length >= 40) {
-        return { text: ocrClean, kind: "pdf", pages: result.totalPages, ocrUsed: true };
+        return { text: ocrClean, kind: "pdf", pages: totalPages, ocrUsed: true };
       }
     } catch {
       /* fall through to clean actionable error below */
@@ -98,7 +105,12 @@ export async function parseResume(buffer: Buffer, mimeType: string, filename: st
   // DOCX is a ZIP container
   if (buffer.subarray(0, 2).toString("latin1") !== "PK") throw new ResumeParseError("The file does not look like a valid DOCX document.");
   const mammoth = await import("mammoth");
-  const { value } = await mammoth.extractRawText({ buffer });
+  let value = "";
+  try {
+    ({ value } = await mammoth.extractRawText({ buffer }));
+  } catch {
+    throw new ResumeParseError("This DOCX file appears corrupted or encrypted and could not be read.");
+  }
   const clean = sanitize(value ?? "");
   if (clean.length < 40) throw new ResumeParseError("No readable text could be extracted from this document.");
   return { text: clean, kind: "docx" };
