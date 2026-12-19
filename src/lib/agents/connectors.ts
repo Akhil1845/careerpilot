@@ -75,13 +75,14 @@ const DEFAULT_GREENHOUSE_TOKENS = [
   "brex",
 ];
 const DEFAULT_LEVER_TOKENS = ["palantir"];
-const DEFAULT_ASHBY_BOARDS = ["openai", "notion", "linear", "perplexity", "ramp", "cohere", "elevenlabs", "supabase"];
-const DEFAULT_SMARTRECRUITERS_COMPANIES = ["BoschGroup", "ServiceNow"];
+const DEFAULT_ASHBY_BOARDS = ["openai", "notion", "linear", "perplexity", "ramp", "cohere", "elevenlabs", "supabase", "thoughtworks"];
+const DEFAULT_SMARTRECRUITERS_COMPANIES = ["BoschGroup", "ServiceNow", "Freshworks"];
 const DEFAULT_ENTERPRISE_QUERIES = [
-  "Google software engineer intern",
-  "Microsoft software engineer intern",
-  "Accenture software developer",
-  "Copart software engineer",
+  "Google OR Microsoft OR Amazon OR Adobe OR Apple OR NVIDIA software engineer intern",
+  "Atlassian OR Intuit OR Oracle OR Salesforce OR Uber OR Netflix software engineer",
+  "Flipkart OR PhonePe OR Razorpay OR PayPal OR Qualcomm OR Walmart software engineer",
+  "Accenture OR EPAM OR Infosys OR TCS OR Cognizant OR Deloitte software developer",
+  "Copart OR Zoho OR LTIMindtree OR Capgemini OR Persistent software engineer",
 ];
 
 const COMPANY_DISPLAY_NAMES: Record<string, string> = {
@@ -92,8 +93,10 @@ const COMPANY_DISPLAY_NAMES: Record<string, string> = {
   mongodb: "MongoDB",
   elevenlabs: "ElevenLabs",
   waymo: "Waymo (Alphabet)",
+  thoughtworks: "Thoughtworks",
   BoschGroup: "Bosch Group",
   ServiceNow: "ServiceNow",
+  Freshworks: "Freshworks",
 };
 
 const PRIORITY_ROLE_RE =
@@ -454,14 +457,14 @@ const lever: Connector = {
 
 const ashby: Connector = {
   key: "ashby",
-  name: "Ashby Top-Tier AI & Tech Boards (OpenAI, Notion, Linear, Perplexity, Ramp...)",
+  name: "Ashby Top-Tier AI & Tech Boards (OpenAI, Thoughtworks, Notion, Linear...)",
   kind: "board",
   homepage: "https://www.ashbyhq.com/",
   docsUrl: "https://developers.ashbyhq.com/reference/job-postings-api",
   authRequirement: "none",
   requiredEnv: [],
   permittedUseNote:
-    "Official Ashby public Job Postings JSON API (defaults include OpenAI, Notion, Linear, Perplexity, Ramp, Cohere, ElevenLabs, Supabase; override with ASHBY_BOARD_TOKENS).",
+    "Official Ashby public Job Postings JSON API (defaults include OpenAI, Thoughtworks, Notion, Linear, Perplexity, Ramp, Cohere, ElevenLabs, Supabase; override with ASHBY_BOARD_TOKENS).",
   maxPages: 1,
   configured: () => parseBoardList(process.env.ASHBY_BOARD_TOKENS, DEFAULT_ASHBY_BOARDS).length > 0,
   async fetchPage() {
@@ -514,13 +517,13 @@ const ashby: Connector = {
 
 const smartrecruiters: Connector = {
   key: "smartrecruiters",
-  name: "SmartRecruiters Enterprise Boards (Bosch Group, ServiceNow)",
+  name: "SmartRecruiters Enterprise Boards (ServiceNow, Freshworks, Bosch Group)",
   kind: "board",
   homepage: "https://www.smartrecruiters.com/",
   docsUrl: "https://developers.smartrecruiters.com/",
   authRequirement: "none",
   requiredEnv: [],
-  permittedUseNote: "Official SmartRecruiters public Posting API (defaults include BoschGroup, ServiceNow; override with SMARTRECRUITERS_COMPANIES).",
+  permittedUseNote: "Official SmartRecruiters public Posting API (defaults include BoschGroup, ServiceNow, Freshworks; override with SMARTRECRUITERS_COMPANIES).",
   maxPages: 1,
   configured: () => parseBoardList(process.env.SMARTRECRUITERS_COMPANIES, DEFAULT_SMARTRECRUITERS_COMPANIES).length > 0,
   async fetchPage() {
@@ -578,13 +581,14 @@ const smartrecruiters: Connector = {
 
 const jsearch: Connector = {
   key: "jsearch",
-  name: "JSearch — Google, Microsoft, Accenture, Copart Index",
+  name: "JSearch — Global & India Enterprise Index (Google, Microsoft, Amazon, Flipkart, Accenture...)",
   kind: "api",
   homepage: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch",
   docsUrl: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch",
   authRequirement: "api_key",
   requiredEnv: ["JSEARCH_RAPIDAPI_KEY"],
-  permittedUseNote: "Queries Google-for-Jobs aggregated postings across Google, Microsoft, Accenture, Copart and other employers via RapidAPI (requires JSEARCH_RAPIDAPI_KEY).",
+  permittedUseNote:
+    "Queries Google-for-Jobs aggregated postings across Google, Microsoft, Amazon, Adobe, Atlassian, Intuit, Oracle, Flipkart, PhonePe, Qualcomm, Accenture, TCS, Infosys, EPAM, Copart and more (requires JSEARCH_RAPIDAPI_KEY).",
   maxPages: 1,
   configured: () => Boolean(process.env.JSEARCH_RAPIDAPI_KEY?.trim()),
   async fetchPage() {
@@ -631,13 +635,14 @@ const jsearch: Connector = {
 
 const serpapiJobs: Connector = {
   key: "serpapi_jobs",
-  name: "SerpApi Google Jobs (Google, Microsoft, Accenture, Copart)",
+  name: "SerpApi Google Jobs (Google, Microsoft, Amazon, Flipkart, Accenture...)",
   kind: "api",
   homepage: "https://serpapi.com/google-jobs-api",
   docsUrl: "https://serpapi.com/google-jobs-api",
   authRequirement: "api_key",
   requiredEnv: ["SERPAPI_API_KEY"],
-  permittedUseNote: "Official Google Jobs search results API covering Google, Microsoft, Accenture, Copart and major employers (requires SERPAPI_API_KEY).",
+  permittedUseNote:
+    "Official Google Jobs search results API covering Google, Microsoft, Amazon, Adobe, Atlassian, Intuit, Oracle, Flipkart, PhonePe, Qualcomm, Accenture, EPAM, Copart and more (requires SERPAPI_API_KEY).",
   maxPages: 1,
   configured: () => Boolean(process.env.SERPAPI_API_KEY?.trim()),
   async fetchPage() {
