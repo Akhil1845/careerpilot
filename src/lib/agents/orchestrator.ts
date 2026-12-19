@@ -95,15 +95,13 @@ export async function runManagerWorkflow(opts: WorkflowOptions = {}): Promise<Wo
         }
       }
 
-      // retention cleanup at most once per day
+      // clean up closed/expired/7-day-stale listings and expired tokens on every workflow run
       const nowMs = Date.now();
-      if (!g.__cpLastCleanup || nowMs - g.__cpLastCleanup > 24 * 60 * 60 * 1000) {
-        try {
-          await cleanupExpiredData();
-          g.__cpLastCleanup = nowMs;
-        } catch (e) {
-          console.error("[careerpilot:manager] cleanup failed", e instanceof Error ? e.message : e);
-        }
+      try {
+        await cleanupExpiredData();
+        g.__cpLastCleanup = nowMs;
+      } catch (e) {
+        console.error("[careerpilot:manager] cleanup failed", e instanceof Error ? e.message : e);
       }
 
       const result: WorkflowResult = {

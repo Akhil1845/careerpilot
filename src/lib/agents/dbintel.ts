@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agentRuns,
@@ -163,21 +163,51 @@ export async function databaseHealth(): Promise<DatabaseHealth> {
   };
 }
 
-/** Retention cleanup used by the scheduler (keeps the audit trail for 30 days). */
-export async function cleanupExpiredData(): Promise<{ agentRuns: number; chatMessages: number }> {
+/**
+ * Retention and closed-job cleanup used by the scheduler / orchestrator:
+ *  - Deactivates opportunities whose deadline passed or that disappeared from feeds for 7+ days
+ *  - Deletes closed/expired/7-day-stale opportunities that are not saved or applied to by any student
+ *  - Keeps saved/applied opportunities deactivated (never cascading-deleting student history)
+ */
+export async function cleanupExpiredData(): Promise<{
+  agentRuns: number;
+  chatMessages: number;
+  deactivatedOpportunities: number;
+  deletedOpportunities: number;
+}> {
   const now = new Date();
-  const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+
   const runs = await db.delete(agentRuns).where(lt(agentRuns.startedAt, cutoff)).returning({ id: agentRuns.id });
-  const chats = await db.delete(chatMessages).where(lt(chatMessages.createdAt, new Date(Date.now() - 90 * 24 * 60 * 60 * 1000))).returning({ id: chatMessages.id });
+  const chats = await db.delete(chatMessages).where(lt(chatMessages.createdAt, new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000))).returning({ id: chatMessages.id });
   await db.delete(sessions).where(lt(sessions.expiresAt, now));
   await db.delete(passwordResetTokens).where(lt(passwordResetTokens.expiresAt, cutoff));
   await db.delete(emailVerificationTokens).where(lt(emailVerificationTokens.expiresAt, cutoff));
-  // expired listings are deactivated only after their deadline passed AND they were not seen for 30 days
-  await db
+
+  const deactivated = await db
     .update(opportunities)
     .set({ isActive: false, verificationStatus: "expired" })
-    .where(and(eq(opportunities.isActive, true), lt(opportunities.deadline, new Date()), lt(opportunities.lastSeenAt, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))));
-  return { agentRuns: runs.length, chatMessages: chats.length };
+    .where(and(eq(opportunities.isActive, true), or(lt(opportunities.deadline, now), lt(opportunities.lastSeenAt, sevenDaysAgo))))
+    .returning({ id: opportunities.id });
+
+  const deleted = await db
+    .delete(opportunities)
+    .where(
+      and(
+        or(eq(opportunities.isActive, false), lt(opportunities.deadline, now), lt(opportunities.lastSeenAt, sevenDaysAgo)),
+        sql`not exists (select 1 from ${savedOpportunities} where ${savedOpportunities.opportunityId} = ${opportunities.id})`,
+        sql`not exists (select 1 from ${applications} where ${applications.opportunityId} = ${opportunities.id})`,
+      ),
+    )
+    .returning({ id: opportunities.id });
+
+  return {
+    agentRuns: runs.length,
+    chatMessages: chats.length,
+    deactivatedOpportunities: deactivated.length,
+    deletedOpportunities: deleted.length,
+  };
 }
 
 export async function runDatabaseIntelAgent(userId: number, triggeredBy = "user") {

@@ -104,9 +104,8 @@ export async function verifyOne(opp: Opportunity, opts: { checkLink: boolean }):
   score = Math.max(0, Math.min(100, score));
 
   let status: VerificationOutcome["status"];
-  if (deadlinePassed) status = "expired";
+  if (deadlinePassed || linkStatus === "not_found") status = "expired";
   else if (critical.length > 0) status = "suspicious";
-  else if (linkDetail.startsWith("HTTP 404") || linkStatus === "not_found") status = "suspicious";
   else if (warnings.length > 0 || linkStatus !== "reachable") status = "pending_verification";
   else status = "verified";
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { computeCompletion } from "../src/lib/profile.ts";
 import { computeMatch } from "../src/lib/agents/matching.ts";
-import { analyseListing } from "../src/lib/agents/verification.ts";
+import { analyseListing, verifyOne } from "../src/lib/agents/verification.ts";
 import { isRelevant, normalizeOpportunity } from "../src/lib/agents/discovery.ts";
 import { parseBoardList, pickPrioritizedRows } from "../src/lib/agents/connectors.ts";
 import type { Opportunity, StudentProfile } from "../src/db/schema.ts";
@@ -126,6 +126,14 @@ describe("verification agent heuristics", () => {
     assert.ok(codes.has("off_platform_chat"));
     assert.ok(codes.has("guaranteed_placement"));
     assert.ok(codes.has("personal_email"));
+  });
+
+  it("marks expired opportunities as expired", async () => {
+    const expired = await verifyOne(
+      makeOpportunity({ deadline: new Date(Date.now() - 86400_000) }),
+      { checkLink: false },
+    );
+    assert.equal(expired.status, "expired");
   });
 });
 
