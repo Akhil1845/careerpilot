@@ -87,7 +87,22 @@ async function main() {
   });
   assert.equal(badProjUrl.status, 422, `Expected 422 on javascript: project URL, got ${badProjUrl.status}`);
 
-  // 4. Valid profile save triggers auto-matching + returns matchesUpdated
+  const badDeployUrl = await req(jar, "/api/students/profile", {
+    method: "PUT",
+    body: JSON.stringify({
+      projects: [{ title: "XSS Deploy", description: "desc", technologies: ["Java"], deploymentUrl: "javascript:alert(3)" }],
+    }),
+  });
+  assert.equal(badDeployUrl.status, 422, `Expected 422 on javascript: project deploymentUrl, got ${badDeployUrl.status}`);
+
+  // 4. Valid profile save triggers auto-matching, persists extended project limits + deploymentUrl
+  const longDesc = "Built an end-to-end career intelligence platform using TypeScript, Next.js 16, Drizzle ORM, PostgreSQL, and deterministic agents. ".repeat(8).trim();
+  assert.ok(longDesc.length > 800 && longDesc.length <= 1500);
+  const stack22 = [
+    "Next.js", "React", "TypeScript", "Tailwind CSS", "Node.js", "PostgreSQL", "Drizzle ORM", "Zod",
+    "Docker", "Git", "REST API", "GraphQL", "Redis", "Prisma", "Vitest", "Playwright",
+    "Linux", "Vercel", "Java", "Spring Boot", "Python", "FastAPI",
+  ];
   const goodProfile = await req(jar, "/api/students/profile", {
     method: "PUT",
     body: JSON.stringify({
@@ -97,12 +112,24 @@ async function main() {
       graduationYear: 2026,
       cgpa: 8.8,
       technicalSkills: ["Java", "Python", "MySQL", "TypeScript", "React", "Docker"],
-      projects: [{ title: "CareerPilot", description: "Fullstack career platform", technologies: ["Next.js", "PostgreSQL"], link: "https://github.com/Akhil1845/careerpilot" }],
+      projects: [
+        {
+          title: "CareerPilot",
+          description: longDesc,
+          technologies: stack22,
+          link: "https://github.com/Akhil1845/careerpilot",
+          deploymentUrl: "https://careerpilot-rho-ten.vercel.app",
+        },
+      ],
       certifications: [{ name: "AWS CCP", issuer: "AWS", url: "https://aws.amazon.com/certification/" }],
     }),
   });
   assert.equal(goodProfile.status, 200, `Profile save failed: ${goodProfile.status} ${goodProfile.text}`);
   assert.equal(typeof goodProfile.json?.matchesUpdated, "number");
+  assert.equal(goodProfile.json?.profile?.projects?.[0]?.link, "https://github.com/Akhil1845/careerpilot");
+  assert.equal(goodProfile.json?.profile?.projects?.[0]?.deploymentUrl, "https://careerpilot-rho-ten.vercel.app");
+  assert.ok(goodProfile.json?.profile?.projects?.[0]?.description.length > 800);
+  assert.ok((goodProfile.json?.profile?.projects?.[0]?.technologies?.length ?? 0) >= 21);
 
   // 5. Opportunities & Recommendations tolerate NaN query bounds and return valid items
   const opps = await req(jar, "/api/opportunities?limit=abc&page=xyz");

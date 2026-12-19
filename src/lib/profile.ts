@@ -15,7 +15,7 @@ export type ProfileInput = {
   preferredDomains?: string[];
   technicalSkills?: string[];
   softSkills?: string[];
-  projects?: { title: string; description: string; technologies: string[]; link?: string }[];
+  projects?: { title: string; description: string; technologies: string[]; link?: string; deploymentUrl?: string }[];
   certifications?: { name: string; issuer?: string; year?: string; url?: string }[];
   experience?: { company: string; role: string; period?: string; description?: string }[];
   achievements?: string[];
@@ -82,5 +82,13 @@ export function recomputeSkills(profile: { technicalSkills?: string[]; softSkill
     softSkills: normalizeSkills(cleanStringList(profile.softSkills, 30)),
   };
 }
+
+export const PROJECT_LIMITS = {
+  maxProjects: 15,
+  titleMaxChars: 160,
+  descriptionMaxChars: 1500,
+  techMaxItems: 30,
+  techItemMaxChars: 80,
+} as const;
 
 export const WEIGHTS = DEFAULT_WEIGHTS;

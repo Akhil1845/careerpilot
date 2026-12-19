@@ -5,6 +5,7 @@ import { ExternalLink, Plus, Save, Trash2 } from "lucide-react";
 import { Badge, Button, Card, CardTitle, Field, Input, PageHeader, Select, Skeleton, Textarea, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/client";
 import { DOMAIN_LABELS } from "@/lib/domains";
+import { PROJECT_LIMITS } from "@/lib/profile";
 import { safeHttpUrl } from "@/lib/url";
 
 type Profile = {
@@ -21,7 +22,7 @@ type Profile = {
   preferredDomains: string[];
   technicalSkills: string[];
   softSkills: string[];
-  projects: { title: string; description: string; technologies: string[]; link?: string }[];
+  projects: { title: string; description: string; technologies: string[]; link?: string; deploymentUrl?: string }[];
   certifications: { name: string; issuer?: string; year?: string; url?: string }[];
   experience: { company: string; role: string; period?: string; description?: string }[];
   achievements: string[];
@@ -37,6 +38,22 @@ type Profile = {
 type Response = { user: { id: number; email: string; fullName: string; role: string }; profile: Profile };
 
 const ROLE_OPTIONS = ["Java Backend Developer", "Full Stack Developer (JavaScript)", "Frontend Developer", "Python Backend / AI Engineer", "Data Analyst", "Machine Learning Engineer", "Mobile App Developer", "DevOps / Cloud Engineer", "QA Automation Engineer", "Cybersecurity Analyst"];
+
+function ProjectUrlField({ label, value, onChange, placeholder }: { label: string; value: string; onChange: (value: string) => void; placeholder: string }) {
+  const safe = safeHttpUrl(value);
+  return (
+    <Field label={label} hint="Must start with https:// or http://">
+      <div className="flex items-center gap-1.5">
+        <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+        {safe ? (
+          <a href={safe} target="_blank" rel="noopener noreferrer nofollow" className="shrink-0 rounded-lg border border-line p-2 text-brand hover:bg-indigo-50" aria-label={`Open ${label}`}>
+            <ExternalLink size={14} />
+          </a>
+        ) : null}
+      </div>
+    </Field>
+  );
+}
 
 export default function ProfilePage() {
   const { push } = useToast();
@@ -58,7 +75,7 @@ export default function ProfilePage() {
       const base = f ?? data?.profile;
       return base ? { ...base, [key]: value } : f;
     });
-  const list = (value: string, sep: "," | "\n" = ",") => value.split(sep).map((s) => s.trim()).filter(Boolean);
+  const list = (value: string, sep: "," | "\n" = ",") => value.split(sep === "," ? /[,\n]+/ : /\n+/).map((s) => s.trim()).filter(Boolean);
   const listValue = (key: string, items: string[], sep: ", " | "\n" = ", ") => rawText[key] ?? items.join(sep);
   const updateListField = (key: string, raw: string, sep: "," | "\n", apply: (parsed: string[]) => void) => {
     setRawText((prev) => ({ ...prev, [key]: raw }));
@@ -180,10 +197,10 @@ export default function ProfilePage() {
         <Card>
           <CardTitle title="Skills" subtitle="Comma separated. Aliases such as 'js', 'reactjs' or 'postgres' are normalised to canonical names." />
           <div className="space-y-4">
-            <Field label="Technical skills">
+            <Field label="Technical skills" hint={`${form.technicalSkills.length} / 80 skills · ${listValue("technicalSkills", form.technicalSkills).length} characters`}>
               <Textarea value={listValue("technicalSkills", form.technicalSkills)} onChange={(e) => updateListField("technicalSkills", e.target.value, ",", (v) => set("technicalSkills", v))} placeholder="Java, Spring Boot, SQL, Git, React" />
             </Field>
-            <Field label="Soft skills">
+            <Field label="Soft skills" hint={`${form.softSkills.length} / 30 skills · ${listValue("softSkills", form.softSkills).length} characters`}>
               <Textarea value={listValue("softSkills", form.softSkills)} onChange={(e) => updateListField("softSkills", e.target.value, ",", (v) => set("softSkills", v))} placeholder="Communication, Teamwork, Problem Solving" />
             </Field>
             <div className="flex flex-wrap gap-1.5">
@@ -250,41 +267,53 @@ export default function ProfilePage() {
         </Card>
 
         <Card className="lg:col-span-2">
-          <CardTitle title="Projects" subtitle="Concrete evidence strengthens both matching and application drafts." action={<Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("projects", [...form.projects, { title: "", description: "", technologies: [], link: "" }])}>Add project</Button>} />
+          <CardTitle title="Projects" subtitle="Concrete evidence strengthens both matching and application drafts." action={<Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("projects", [...form.projects, { title: "", description: "", technologies: [], link: "", deploymentUrl: "" }])}>Add project</Button>} />
           {form.projects.length === 0 ? <p className="text-[13px] text-muted">No projects yet. Add at least two with the problem, your stack and the outcome.</p> : null}
-          <div className="space-y-3">
-            {form.projects.map((p, i) => (
-              <div key={i} className="rounded-xl border border-line p-3.5">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="Title">
-                    <Input value={p.title} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)))} placeholder="REST API with Spring Boot" />
-                  </Field>
-                  <Field label="Technologies (comma separated)">
-                    <Input value={listValue(`proj-tech-${i}`, p.technologies)} onChange={(e) => updateListField(`proj-tech-${i}`, e.target.value, ",", (v) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, technologies: v } : x))))} placeholder="Java, Spring Boot, PostgreSQL" />
-                  </Field>
-                </div>
-                <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_200px_auto]">
-                  <Field label="Description">
-                    <Input value={p.description} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} placeholder="Built a CRUD service with JWT auth and integration tests." />
-                  </Field>
-                  <Field label="Link">
-                    <div className="flex items-center gap-1.5">
-                      <Input value={p.link ?? ""} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, link: e.target.value } : x)))} placeholder="https://github.com/…" />
-                      {safeHttpUrl(p.link) ? (
-                        <a href={safeHttpUrl(p.link)!} target="_blank" rel="noopener noreferrer nofollow" className="shrink-0 rounded-lg border border-line p-2 text-brand hover:bg-indigo-50" aria-label="Open project link">
-                          <ExternalLink size={14} />
-                        </a>
-                      ) : null}
+          <div className="space-y-4">
+            {form.projects.map((p, i) => {
+              const updateProject = (patch: Partial<Profile["projects"][number]>) =>
+                set("projects", form.projects.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+              const techRaw = listValue(`proj-tech-${i}`, p.technologies);
+              const longTech = p.technologies.find((t) => t.length > PROJECT_LIMITS.techItemMaxChars);
+              const techError =
+                p.technologies.length > PROJECT_LIMITS.techMaxItems
+                  ? `Too many items: ${p.technologies.length} / ${PROJECT_LIMITS.techMaxItems} technologies max`
+                  : longTech
+                    ? `Entry "${longTech.slice(0, 24)}…" is ${longTech.length} chars (max ${PROJECT_LIMITS.techItemMaxChars} chars per item)`
+                    : undefined;
+              const descError =
+                p.description.length > PROJECT_LIMITS.descriptionMaxChars
+                  ? `Too long: ${p.description.length} / ${PROJECT_LIMITS.descriptionMaxChars} characters (remove ${p.description.length - PROJECT_LIMITS.descriptionMaxChars})`
+                  : undefined;
+              return (
+                <div key={i} className="space-y-3 rounded-xl border border-line p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-[220px] flex-1">
+                      <Field label="Title" hint={`Character limit: ${p.title.length} / ${PROJECT_LIMITS.titleMaxChars} characters`} error={p.title.length > PROJECT_LIMITS.titleMaxChars ? `Too long: ${p.title.length} / ${PROJECT_LIMITS.titleMaxChars} characters` : undefined}>
+                        <Input value={p.title} onChange={(e) => updateProject({ title: e.target.value })} placeholder="REST API with Spring Boot" />
+                      </Field>
                     </div>
-                  </Field>
-                  <div className="flex items-end">
-                    <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => { clearProjectTechDrafts(); set("projects", form.projects.filter((_, j) => j !== i)); }}>
-                      Remove
-                    </Button>
+                    <div className="pt-6">
+                      <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => { clearProjectTechDrafts(); set("projects", form.projects.filter((_, j) => j !== i)); }}>
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Description" hint={`Character limit: ${p.description.length} / ${PROJECT_LIMITS.descriptionMaxChars} characters`} error={descError}>
+                      <Textarea rows={4} value={p.description} onChange={(e) => updateProject({ description: e.target.value })} placeholder="Built a CRUD service with JWT auth, integration tests, and automated CI checks." />
+                    </Field>
+                    <Field label="Technologies (comma or newline separated)" hint={`Limit: ${p.technologies.length} / ${PROJECT_LIMITS.techMaxItems} technologies · ${techRaw.length} chars (max ${PROJECT_LIMITS.techItemMaxChars} chars per item)`} error={techError}>
+                      <Textarea rows={4} value={techRaw} onChange={(e) => updateListField(`proj-tech-${i}`, e.target.value, ",", (v) => updateProject({ technologies: v }))} placeholder={"Next.js 16, React 19, TypeScript\nPostgreSQL, Drizzle ORM, Tailwind CSS"} />
+                    </Field>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <ProjectUrlField label="GitHub / Repository Link" value={p.link ?? ""} onChange={(v) => updateProject({ link: v })} placeholder="https://github.com/username/repo" />
+                    <ProjectUrlField label="Deployment Link" value={p.deploymentUrl ?? ""} onChange={(v) => updateProject({ deploymentUrl: v })} placeholder="https://your-app.vercel.app" />
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </Card>
 

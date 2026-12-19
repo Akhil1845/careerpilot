@@ -103,7 +103,7 @@ export const studentProfiles = pgTable(
     technicalSkills: jsonb("technical_skills").$type<string[]>().notNull().default([]),
     softSkills: jsonb("soft_skills").$type<string[]>().notNull().default([]),
     projects: jsonb("projects")
-      .$type<{ title: string; description: string; technologies: string[]; link?: string }[]>()
+      .$type<{ title: string; description: string; technologies: string[]; link?: string; deploymentUrl?: string }[]>()
       .notNull()
       .default([]),
     certifications: jsonb("certifications")

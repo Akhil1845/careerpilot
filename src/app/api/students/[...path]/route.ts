@@ -5,7 +5,7 @@ import { db } from "@/db";
 import { applications, notifications, opportunities, preferences, resumes, savedOpportunities, studentProfiles, users } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
 import { checkRateLimit, clientIp, fail, ok, parseJson, serverError, tooMany } from "@/lib/http";
-import { cleanStringList, computeCompletion, recomputeSkills } from "@/lib/profile";
+import { cleanStringList, computeCompletion, PROJECT_LIMITS, recomputeSkills } from "@/lib/profile";
 import { MAX_RESUME_BYTES, ResumeParseError, parseResume } from "@/lib/resume-parser";
 import { isSafeHttpUrl } from "@/lib/url";
 import { analyzeResume } from "@/lib/agents/resume";
@@ -29,8 +29,17 @@ const optionalHttpUrlField = z
   .trim()
   .max(400)
   .optional()
+  .nullable()
   .transform((v) => (v && v.length > 0 ? v : undefined))
   .refine((v) => v === undefined || isSafeHttpUrl(v), "Must be a valid http(s) URL");
+
+const projectItemSchema = z.object({
+  title: z.string().trim().min(1).max(PROJECT_LIMITS.titleMaxChars),
+  description: z.string().trim().max(PROJECT_LIMITS.descriptionMaxChars).default(""),
+  technologies: z.array(z.string().trim().max(PROJECT_LIMITS.techItemMaxChars)).max(PROJECT_LIMITS.techMaxItems).default([]),
+  link: optionalHttpUrlField,
+  deploymentUrl: optionalHttpUrlField,
+});
 
 const profileSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
@@ -46,17 +55,7 @@ const profileSchema = z.object({
   preferredDomains: z.array(z.string().trim().max(60)).max(12).optional(),
   technicalSkills: z.array(z.string().trim().max(60)).max(80).optional(),
   softSkills: z.array(z.string().trim().max(60)).max(30).optional(),
-  projects: z
-    .array(
-      z.object({
-        title: z.string().trim().min(1).max(160),
-        description: z.string().trim().max(800).default(""),
-        technologies: z.array(z.string().trim().max(60)).max(20).default([]),
-        link: optionalHttpUrlField,
-      }),
-    )
-    .max(15)
-    .optional(),
+  projects: z.array(projectItemSchema).max(PROJECT_LIMITS.maxProjects).optional(),
   certifications: z
     .array(
       z.object({
@@ -445,7 +444,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
               cgpa: z.number().min(0).max(10).nullable().optional(),
             })
             .optional(),
-          projects: z.array(z.object({ title: z.string().max(160), description: z.string().max(800), technologies: z.array(z.string().max(60)).max(20), link: optionalHttpUrlField })).max(15).optional(),
+          projects: z.array(projectItemSchema).max(PROJECT_LIMITS.maxProjects).optional(),
           certifications: z.array(z.object({ name: z.string().max(160), issuer: z.string().max(120).nullable().optional(), url: optionalHttpUrlField })).max(20).optional(),
           experience: z.array(z.object({ company: z.string().max(160), role: z.string().max(140), period: z.string().max(60).nullable().optional() })).max(15).optional(),
           achievements: z.array(z.string().max(300)).max(20).optional(),
