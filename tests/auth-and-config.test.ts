@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { normalizeDatabaseUrl } from "../src/lib/db-url.ts";
+import { hashPassword, sha256, verifyPassword } from "../src/lib/password.ts";
+import { buildGoogleAuthUrl, createOAuthState, sanitizeNextPath, verifyOAuthState } from "../src/lib/oauth.ts";
+
+describe("normalizeDatabaseUrl", () => {
+  it("adds sslmode=require and uselibpqcompat=true for Supabase pooler URLs", () => {
+    const raw = "postgresql://user:pass@aws-1-eu-west-2.pooler.supabase.com:5432/postgres";
+    const normalized = normalizeDatabaseUrl(raw);
+    const parsed = new URL(normalized);
+    assert.equal(parsed.searchParams.get("sslmode"), "require");
+    assert.equal(parsed.searchParams.get("uselibpqcompat"), "true");
+  });
+
+  it("preserves local postgresql URLs unchanged", () => {
+    const raw = "postgresql://postgres:postgres@127.0.0.1:5432/app_db";
+    assert.equal(normalizeDatabaseUrl(raw), raw);
+  });
+});
+
+describe("password hashing", () => {
+  it("hashes and verifies matching passwords with scrypt", async () => {
+    const hash = await hashPassword("CareerPilot!2026");
+    assert.ok(hash.startsWith("scrypt:"));
+    assert.equal(await verifyPassword("CareerPilot!2026", hash), true);
+    assert.equal(await verifyPassword("wrong-password", hash), false);
+    assert.equal(await verifyPassword("CareerPilot!2026", "invalid-format"), false);
+  });
+
+  it("produces deterministic sha256 digests", () => {
+    assert.equal(sha256("token").length, 64);
+    assert.equal(sha256("token"), sha256("token"));
+    assert.notEqual(sha256("token"), sha256("other"));
+  });
+});
+
+describe("Google OAuth state and PKCE", () => {
+  it("signs and verifies state cookies and rejects tampering", () => {
+    const created = createOAuthState({ mode: "login", next: "/recommended" });
+    const verified = verifyOAuthState(created.sealedCookie, created.state);
+    assert.ok(verified);
+    assert.equal(verified.mode, "login");
+    assert.equal(verified.next, "/recommended");
+    assert.equal(verified.codeVerifier, created.codeVerifier);
+
+    assert.equal(verifyOAuthState(created.sealedCookie, "wrong-state"), null);
+    assert.equal(verifyOAuthState(`${created.sealedCookie}tamper`, created.state), null);
+  });
+
+  it("sanitizes unsafe open redirects", () => {
+    assert.equal(sanitizeNextPath("/applications"), "/applications");
+    assert.equal(sanitizeNextPath("https://evil.example"), "/dashboard");
+    assert.equal(sanitizeNextPath("//evil.example"), "/dashboard");
+    assert.equal(sanitizeNextPath("/\\evil"), "/dashboard");
+  });
+
+  it("builds valid Google authorization URLs", () => {
+    const url = new URL(
+      buildGoogleAuthUrl({
+        clientId: "cid-123",
+        redirectUri: "http://localhost:3000/api/auth/google/callback",
+        state: "st-456",
+        codeChallenge: "cc-789",
+      }),
+    );
+    assert.equal(url.origin, "https://accounts.google.com");
+    assert.equal(url.searchParams.get("client_id"), "cid-123");
+    assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  });
+});

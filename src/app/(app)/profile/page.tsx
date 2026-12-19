@@ -1,0 +1,342 @@
+"use client";
+
+import { useState } from "react";
+import { Plus, Save, Trash2 } from "lucide-react";
+import { Badge, Button, Card, CardTitle, Field, Input, PageHeader, Select, Skeleton, Textarea, useToast } from "@/components/ui";
+import { api, useApi } from "@/lib/client";
+import { DOMAIN_LABELS } from "@/lib/domains";
+
+type Profile = {
+  fullName?: string;
+  phone: string | null;
+  college: string | null;
+  degree: string | null;
+  branch: string | null;
+  graduationYear: number | null;
+  cgpa: number | null;
+  location: string | null;
+  preferredLocations: string[];
+  workModes: string[];
+  preferredDomains: string[];
+  technicalSkills: string[];
+  softSkills: string[];
+  projects: { title: string; description: string; technologies: string[]; link?: string }[];
+  certifications: { name: string; issuer?: string; year?: string; url?: string }[];
+  experience: { company: string; role: string; period?: string; description?: string }[];
+  achievements: string[];
+  githubUrl: string | null;
+  linkedinUrl: string | null;
+  leetcodeUrl: string | null;
+  portfolioUrl: string | null;
+  targetRole: string | null;
+  yearsExperience: number;
+  headline: string | null;
+  completion: number;
+};
+type Response = { user: { id: number; email: string; fullName: string; role: string }; profile: Profile };
+
+const ROLE_OPTIONS = ["Java Backend Developer", "Full Stack Developer (JavaScript)", "Frontend Developer", "Python Backend / AI Engineer", "Data Analyst", "Machine Learning Engineer", "Mobile App Developer", "DevOps / Cloud Engineer", "QA Automation Engineer", "Cybersecurity Analyst"];
+
+export default function ProfilePage() {
+  const { push } = useToast();
+  const { data, loading, error, refetch } = useApi<Response>("/api/students/profile");
+  const [draft, setDraft] = useState<Profile | null>(null);
+  const [fullNameDraft, setFullNameDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const form = draft ?? data?.profile ?? null;
+  const fullName = fullNameDraft ?? data?.user.fullName ?? "";
+
+  if (loading && !form) return <div><PageHeader title="My Profile" subtitle="Loading profile…" /><Card><Skeleton lines={6} /></Card></div>;
+  if (error) return <div><PageHeader title="My Profile" /><Card><p className="text-[13px] text-danger">{error.error}</p></Card></div>;
+  if (!form) return null;
+
+  const set = <K extends keyof Profile>(key: K, value: Profile[K]) =>
+    setDraft((f) => {
+      const base = f ?? data?.profile;
+      return base ? { ...base, [key]: value } : f;
+    });
+  const list = (value: string) => value.split(",").map((s) => s.trim()).filter(Boolean);
+
+  async function save() {
+    if (!form) return;
+    setSaving(true);
+    try {
+      const res = await api.put<{ profile: Profile }>("/api/students/profile", {
+        fullName,
+        phone: form.phone ?? "",
+        college: form.college ?? "",
+        degree: form.degree ?? "",
+        branch: form.branch ?? "",
+        graduationYear: form.graduationYear ? Number(form.graduationYear) : null,
+        cgpa: form.cgpa !== null && form.cgpa !== undefined && `${form.cgpa}` !== "" ? Number(form.cgpa) : null,
+        location: form.location ?? "",
+        preferredLocations: form.preferredLocations,
+        workModes: form.workModes.length ? form.workModes : ["onsite"],
+        preferredDomains: form.preferredDomains,
+        technicalSkills: form.technicalSkills,
+        softSkills: form.softSkills,
+        projects: form.projects.filter((p) => p.title.trim()),
+        certifications: form.certifications.filter((c) => c.name.trim()),
+        experience: form.experience.filter((e) => e.company.trim() && e.role.trim()),
+        achievements: form.achievements,
+        githubUrl: form.githubUrl ?? "",
+        linkedinUrl: form.linkedinUrl ?? "",
+        leetcodeUrl: form.leetcodeUrl ?? "",
+        portfolioUrl: form.portfolioUrl ?? "",
+        targetRole: form.targetRole ?? "",
+        yearsExperience: Number(form.yearsExperience ?? 0),
+        headline: form.headline ?? "",
+      });
+      setDraft(res.profile);
+      push(`Profile saved — ${res.profile.completion}% complete.`, "success");
+      refetch();
+    } catch (e) {
+      const err = e as Error & { details?: string[] };
+      push(err.details?.join(" · ") ?? err.message ?? "Could not save profile.", "error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="My Profile"
+        subtitle="This data drives matching, eligibility checks and application drafts. Nothing here is shared with other students."
+        actions={
+          <>
+            <Badge tone={form.completion >= 80 ? "success" : form.completion >= 50 ? "warning" : "danger"}>{form.completion}% complete</Badge>
+            <Button onClick={save} loading={saving} icon={<Save size={16} />}>
+              Save profile
+            </Button>
+          </>
+        }
+      />
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        <Card>
+          <CardTitle title="Personal details" />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Full name" required>
+              <Input value={fullName} onChange={(e) => setFullNameDraft(e.target.value)} />
+            </Field>
+            <Field label="Email">
+              <Input value={data?.user.email ?? ""} disabled />
+            </Field>
+            <Field label="Phone">
+              <Input value={form.phone ?? ""} onChange={(e) => set("phone", e.target.value)} placeholder="+91 98xxxxxx" />
+            </Field>
+            <Field label="Current location">
+              <Input value={form.location ?? ""} onChange={(e) => set("location", e.target.value)} placeholder="Hyderabad, India" />
+            </Field>
+            <Field label="Headline" hint="One line describing you, e.g. 'Final-year CSE student · Java & Spring Boot'">
+              <Input value={form.headline ?? ""} onChange={(e) => set("headline", e.target.value)} maxLength={160} />
+            </Field>
+            <Field label="Years of experience" hint="Internships and freelance work count.">
+              <Input type="number" min={0} max={50} step={0.5} value={form.yearsExperience} onChange={(e) => set("yearsExperience", Number(e.target.value))} />
+            </Field>
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitle title="Education" />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="College / university">
+              <Input value={form.college ?? ""} onChange={(e) => set("college", e.target.value)} />
+            </Field>
+            <Field label="Degree">
+              <Input value={form.degree ?? ""} onChange={(e) => set("degree", e.target.value)} placeholder="B.Tech" />
+            </Field>
+            <Field label="Branch / specialisation">
+              <Input value={form.branch ?? ""} onChange={(e) => set("branch", e.target.value)} placeholder="Computer Science" />
+            </Field>
+            <Field label="Graduation year">
+              <Input type="number" min={1990} max={2040} value={form.graduationYear ?? ""} onChange={(e) => set("graduationYear", e.target.value ? Number(e.target.value) : null)} />
+            </Field>
+            <Field label="CGPA / percentage" hint="0–10 scale. Used for eligibility checks that mention a CGPA cut-off.">
+              <Input type="number" min={0} max={10} step={0.01} value={form.cgpa ?? ""} onChange={(e) => set("cgpa", e.target.value ? Number(e.target.value) : null)} />
+            </Field>
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitle title="Skills" subtitle="Comma separated. Aliases such as 'js', 'reactjs' or 'postgres' are normalised to canonical names." />
+          <div className="space-y-4">
+            <Field label="Technical skills">
+              <Textarea value={form.technicalSkills.join(", ")} onChange={(e) => set("technicalSkills", list(e.target.value))} placeholder="Java, Spring Boot, SQL, Git, React" />
+            </Field>
+            <Field label="Soft skills">
+              <Textarea value={form.softSkills.join(", ")} onChange={(e) => set("softSkills", list(e.target.value))} placeholder="Communication, Teamwork, Problem Solving" />
+            </Field>
+            <div className="flex flex-wrap gap-1.5">
+              {form.technicalSkills.slice(0, 24).map((s) => (
+                <Badge key={s} tone="brand">
+                  {s}
+                </Badge>
+              ))}
+            </div>
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitle title="Preferences" subtitle="Used for the keyword/domain score component and location compatibility." />
+          <div className="space-y-4">
+            <Field label="Target role">
+              <Select value={form.targetRole ?? ""} onChange={(e) => set("targetRole", e.target.value || null)}>
+                <option value="">Not set</option>
+                {ROLE_OPTIONS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Preferred locations" hint="Comma separated, e.g. Hyderabad, Bangalore, Remote">
+              <Input value={form.preferredLocations.join(", ")} onChange={(e) => set("preferredLocations", list(e.target.value))} />
+            </Field>
+            <Field label="Preferred domains">
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(DOMAIN_LABELS).map(([key, label]) => {
+                  const active = form.preferredDomains.includes(key);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => set("preferredDomains", active ? form.preferredDomains.filter((d) => d !== key) : [...form.preferredDomains, key])}
+                      className={active ? "rounded-full bg-brand px-3 py-1 text-[12px] font-medium text-white" : "rounded-full border border-line px-3 py-1 text-[12px] text-slate-600 hover:bg-surface-2"}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </Field>
+            <Field label="Work mode">
+              <div className="flex flex-wrap gap-2">
+                {["remote", "hybrid", "onsite"].map((mode) => {
+                  const active = form.workModes.includes(mode);
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => set("workModes", active ? form.workModes.filter((m) => m !== mode) : [...form.workModes, mode])}
+                      className={active ? "rounded-full bg-brand px-3 py-1 text-[12px] font-medium capitalize text-white" : "rounded-full border border-line px-3 py-1 text-[12px] capitalize text-slate-600 hover:bg-surface-2"}
+                    >
+                      {mode}
+                    </button>
+                  );
+                })}
+              </div>
+            </Field>
+          </div>
+        </Card>
+
+        <Card className="lg:col-span-2">
+          <CardTitle title="Projects" subtitle="Concrete evidence strengthens both matching and application drafts." action={<Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("projects", [...form.projects, { title: "", description: "", technologies: [], link: "" }])}>Add project</Button>} />
+          {form.projects.length === 0 ? <p className="text-[13px] text-muted">No projects yet. Add at least two with the problem, your stack and the outcome.</p> : null}
+          <div className="space-y-3">
+            {form.projects.map((p, i) => (
+              <div key={i} className="rounded-xl border border-line p-3.5">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Title">
+                    <Input value={p.title} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)))} placeholder="REST API with Spring Boot" />
+                  </Field>
+                  <Field label="Technologies (comma separated)">
+                    <Input value={p.technologies.join(", ")} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, technologies: list(e.target.value) } : x)))} placeholder="Java, Spring Boot, PostgreSQL" />
+                  </Field>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_200px_auto]">
+                  <Field label="Description">
+                    <Input value={p.description} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} placeholder="Built a CRUD service with JWT auth and integration tests." />
+                  </Field>
+                  <Field label="Link">
+                    <Input value={p.link ?? ""} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, link: e.target.value } : x)))} placeholder="https://github.com/…" />
+                  </Field>
+                  <div className="flex items-end">
+                    <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => set("projects", form.projects.filter((_, j) => j !== i))}>
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitle title="Experience" action={<Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("experience", [...form.experience, { company: "", role: "", period: "", description: "" }])}>Add</Button>} />
+          {form.experience.length === 0 ? <p className="text-[13px] text-muted">No internships or work experience yet.</p> : null}
+          <div className="space-y-3">
+            {form.experience.map((x, i) => (
+              <div key={i} className="rounded-xl border border-line p-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Role">
+                    <Input value={x.role} onChange={(e) => set("experience", form.experience.map((y, j) => (j === i ? { ...y, role: e.target.value } : y)))} placeholder="Backend Intern" />
+                  </Field>
+                  <Field label="Company">
+                    <Input value={x.company} onChange={(e) => set("experience", form.experience.map((y, j) => (j === i ? { ...y, company: e.target.value } : y)))} placeholder="Acme Labs" />
+                  </Field>
+                  <Field label="Period">
+                    <Input value={x.period ?? ""} onChange={(e) => set("experience", form.experience.map((y, j) => (j === i ? { ...y, period: e.target.value } : y)))} placeholder="Jun 2025 – Aug 2025" />
+                  </Field>
+                  <Field label="What you did">
+                    <Input value={x.description ?? ""} onChange={(e) => set("experience", form.experience.map((y, j) => (j === i ? { ...y, description: e.target.value } : y)))} placeholder="Built 3 REST endpoints, reduced query time by 40%" />
+                  </Field>
+                </div>
+                <Button variant="ghost" size="sm" className="mt-2" icon={<Trash2 size={14} />} onClick={() => set("experience", form.experience.filter((_, j) => j !== i))}>
+                  Remove
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitle title="Certifications & achievements" />
+          <div className="space-y-3">
+            {form.certifications.map((c, i) => (
+              <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                <Input value={c.name} onChange={(e) => set("certifications", form.certifications.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="Certificate name" aria-label="Certification name" />
+                <Input value={c.issuer ?? ""} onChange={(e) => set("certifications", form.certifications.map((x, j) => (j === i ? { ...x, issuer: e.target.value } : x)))} placeholder="Issuer" aria-label="Certification issuer" />
+                <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => set("certifications", form.certifications.filter((_, j) => j !== i))}>
+                  Remove
+                </Button>
+              </div>
+            ))}
+            <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("certifications", [...form.certifications, { name: "", issuer: "" }])}>
+              Add certification
+            </Button>
+            <Field label="Achievements" hint="One per line.">
+              <Textarea value={form.achievements.join("\n")} onChange={(e) => set("achievements", e.target.value.split("\n").map((s) => s.trim()).filter(Boolean))} placeholder={"Winner, college hackathon 2025\nRanked 450 in CodeChef Starters"} />
+            </Field>
+          </div>
+        </Card>
+
+        <Card>
+          <CardTitle title="Profile links" subtitle="Used by the GitHub and LeetCode analytics agents." />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="GitHub URL">
+              <Input value={form.githubUrl ?? ""} onChange={(e) => set("githubUrl", e.target.value)} placeholder="https://github.com/username" />
+            </Field>
+            <Field label="LinkedIn URL">
+              <Input value={form.linkedinUrl ?? ""} onChange={(e) => set("linkedinUrl", e.target.value)} placeholder="https://linkedin.com/in/username" />
+            </Field>
+            <Field label="LeetCode URL">
+              <Input value={form.leetcodeUrl ?? ""} onChange={(e) => set("leetcodeUrl", e.target.value)} placeholder="https://leetcode.com/u/username" />
+            </Field>
+            <Field label="Portfolio URL">
+              <Input value={form.portfolioUrl ?? ""} onChange={(e) => set("portfolioUrl", e.target.value)} placeholder="https://yourname.dev" />
+            </Field>
+          </div>
+        </Card>
+      </div>
+
+      <div className="mt-6 flex justify-end">
+        <Button onClick={save} loading={saving} icon={<Save size={16} />}>
+          Save profile
+        </Button>
+      </div>
+    </div>
+  );
+}

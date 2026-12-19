@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { computeCompletion } from "../src/lib/profile.ts";
+import { computeMatch } from "../src/lib/agents/matching.ts";
+import { analyseListing } from "../src/lib/agents/verification.ts";
+import { isRelevant, normalizeOpportunity } from "../src/lib/agents/discovery.ts";
+import type { Opportunity, StudentProfile } from "../src/db/schema.ts";
+
+function makeProfile(overrides: Partial<StudentProfile> = {}): StudentProfile {
+  return {
+    id: 1,
+    userId: 1,
+    phone: null,
+    college: "ABC Institute",
+    degree: "B.Tech",
+    branch: "Computer Science",
+    graduationYear: 2026,
+    cgpa: 8.5,
+    location: "Hyderabad",
+    preferredLocations: ["Hyderabad", "Bengaluru"],
+    workModes: ["remote", "hybrid"],
+    preferredDomains: ["software_engineering"],
+    technicalSkills: ["TypeScript", "React", "Next.js", "PostgreSQL", "Docker"],
+    softSkills: ["Communication"],
+    projects: [{ title: "CareerPilot", description: "Fullstack app", technologies: ["Next.js", "PostgreSQL"] }],
+    certifications: [],
+    experience: [],
+    achievements: [],
+    githubUrl: "https://github.com/student",
+    linkedinUrl: "https://linkedin.com/in/student",
+    leetcodeUrl: null,
+    portfolioUrl: null,
+    otherProfileUrl: null,
+    targetRole: "Full Stack Developer",
+    yearsExperience: 0,
+    headline: "CS Final Year",
+    completion: 0,
+    updatedAt: new Date(),
+    ...overrides,
+  };
+}
+
+function makeOpportunity(overrides: Partial<Opportunity> = {}): Opportunity {
+  return {
+    id: 10,
+    sourceKey: "arbeitnow",
+    sourceName: "Arbeitnow",
+    sourceId: "role-10",
+    externalUrl: "https://example.com/jobs/10",
+    title: "Full Stack Software Engineer Intern",
+    company: "Acme Labs",
+    companyLogoUrl: null,
+    description: "Build web applications using TypeScript, React, Next.js, and PostgreSQL. Minimum CGPA 7.0 required for 2026 batch.",
+    opportunityType: "internship",
+    employmentType: "internship",
+    domain: "software_engineering",
+    location: "Remote",
+    remoteType: "remote",
+    salaryText: null,
+    salaryMin: null,
+    salaryMax: null,
+    currency: null,
+    durationText: "6 months",
+    postedAt: new Date(),
+    deadline: new Date(Date.now() + 7 * 86400_000),
+    requiredSkills: ["TypeScript", "React", "PostgreSQL"],
+    preferredSkills: ["Docker"],
+    tags: ["React", "TypeScript"],
+    eligibility: "2026 batch, CGPA 7.0",
+    degreeRequirement: "B.Tech",
+    experienceRequirement: null,
+    fingerprint: "fp-10",
+    verificationStatus: "discovered",
+    verificationScore: 0,
+    verificationNotes: [],
+    linkStatus: null,
+    verifiedAt: null,
+    duplicateOf: null,
+    isActive: true,
+    firstSeenAt: new Date(),
+    lastSeenAt: new Date(),
+    createdAt: new Date(),
+    ...overrides,
+  };
+}
+
+describe("profile completion", () => {
+  it("computes bounded completion score", () => {
+    const score = computeCompletion(makeProfile());
+    assert.ok(score > 60 && score <= 100);
+    assert.equal(computeCompletion({}), 0);
+  });
+});
+
+describe("matching agent", () => {
+  it("scores strong skill matches high and marks eligible", () => {
+    const res = computeMatch(makeProfile(), makeOpportunity(), undefined);
+    assert.ok(res.score >= 70);
+    assert.equal(res.eligibility, "eligible");
+    assert.ok(res.skillsMatched.includes("TypeScript"));
+    assert.equal(res.skillsMissing.length, 0);
+  });
+
+  it("marks not_eligible when CGPA cut-off or deadline fails", () => {
+    const lowCgpa = computeMatch(makeProfile({ cgpa: 6.2 }), makeOpportunity(), undefined);
+    assert.equal(lowCgpa.eligibility, "not_eligible");
+
+    const expired = computeMatch(makeProfile(), makeOpportunity({ deadline: new Date(Date.now() - 86400_000) }), undefined);
+    assert.equal(expired.eligibility, "not_eligible");
+  });
+});
+
+describe("verification agent heuristics", () => {
+  it("flags recruitment fraud patterns and URL shorteners as critical", () => {
+    const notes = analyseListing(
+      makeOpportunity({
+        externalUrl: "http://bit.ly/apply-now",
+        description: "Guaranteed job! Pay a registration fee of 500 and contact hr@gmail.com on WhatsApp.",
+      }),
+    );
+    const codes = new Set(notes.map((n) => n.code));
+    assert.ok(codes.has("insecure_application_url"));
+    assert.ok(codes.has("url_shortener"));
+    assert.ok(codes.has("fee_request"));
+    assert.ok(codes.has("off_platform_chat"));
+    assert.ok(codes.has("guaranteed_placement"));
+    assert.ok(codes.has("personal_email"));
+  });
+});
+
+describe("discovery relevance filter", () => {
+  it("accepts tech roles and rejects non-tech roles", () => {
+    const connectorStub = {
+      key: "test",
+      name: "Test",
+      kind: "api" as const,
+      homepage: "https://example.com",
+      docsUrl: "https://example.com",
+      authRequirement: "none" as const,
+      requiredEnv: [],
+      permittedUseNote: "test",
+      maxPages: 1,
+      configured: () => true,
+      fetchPage: async () => ({ items: [], hasMore: false, fetched: 0 }),
+    };
+
+    const tech = normalizeOpportunity(connectorStub, {
+      sourceId: "1",
+      url: "https://example.com/1",
+      title: "Backend Software Engineer Intern",
+      company: "Example",
+      description: "Node.js and PostgreSQL internship",
+      tags: ["Node.js", "PostgreSQL"],
+    });
+    assert.equal(isRelevant(tech).keep, true);
+
+    const sales = normalizeOpportunity(connectorStub, {
+      sourceId: "2",
+      url: "https://example.com/2",
+      title: "Regional Account Executive Sales Manager",
+      company: "Example",
+      description: "Manage B2B sales quota and territory",
+      tags: ["Sales"],
+    });
+    assert.equal(isRelevant(sales).keep, false);
+  });
+});
