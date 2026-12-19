@@ -43,6 +43,7 @@ export default function ProfilePage() {
   const { data, loading, error, refetch } = useApi<Response>("/api/students/profile");
   const [draft, setDraft] = useState<Profile | null>(null);
   const [fullNameDraft, setFullNameDraft] = useState<string | null>(null);
+  const [rawText, setRawText] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
 
   const form = draft ?? data?.profile ?? null;
@@ -57,7 +58,18 @@ export default function ProfilePage() {
       const base = f ?? data?.profile;
       return base ? { ...base, [key]: value } : f;
     });
-  const list = (value: string) => value.split(",").map((s) => s.trim()).filter(Boolean);
+  const list = (value: string, sep: "," | "\n" = ",") => value.split(sep).map((s) => s.trim()).filter(Boolean);
+  const listValue = (key: string, items: string[], sep: ", " | "\n" = ", ") => rawText[key] ?? items.join(sep);
+  const updateListField = (key: string, raw: string, sep: "," | "\n", apply: (parsed: string[]) => void) => {
+    setRawText((prev) => ({ ...prev, [key]: raw }));
+    apply(list(raw, sep));
+  };
+  const clearProjectTechDrafts = () =>
+    setRawText((prev) => {
+      const next = { ...prev };
+      for (const k of Object.keys(next)) if (k.startsWith("proj-tech-")) delete next[k];
+      return next;
+    });
 
   async function save() {
     if (!form) return;
@@ -90,6 +102,7 @@ export default function ProfilePage() {
         headline: form.headline ?? "",
       });
       setDraft(res.profile);
+      setRawText({});
       push(
         `Profile saved — ${res.profile.completion}% complete${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`,
         "success",
@@ -168,10 +181,10 @@ export default function ProfilePage() {
           <CardTitle title="Skills" subtitle="Comma separated. Aliases such as 'js', 'reactjs' or 'postgres' are normalised to canonical names." />
           <div className="space-y-4">
             <Field label="Technical skills">
-              <Textarea value={form.technicalSkills.join(", ")} onChange={(e) => set("technicalSkills", list(e.target.value))} placeholder="Java, Spring Boot, SQL, Git, React" />
+              <Textarea value={listValue("technicalSkills", form.technicalSkills)} onChange={(e) => updateListField("technicalSkills", e.target.value, ",", (v) => set("technicalSkills", v))} placeholder="Java, Spring Boot, SQL, Git, React" />
             </Field>
             <Field label="Soft skills">
-              <Textarea value={form.softSkills.join(", ")} onChange={(e) => set("softSkills", list(e.target.value))} placeholder="Communication, Teamwork, Problem Solving" />
+              <Textarea value={listValue("softSkills", form.softSkills)} onChange={(e) => updateListField("softSkills", e.target.value, ",", (v) => set("softSkills", v))} placeholder="Communication, Teamwork, Problem Solving" />
             </Field>
             <div className="flex flex-wrap gap-1.5">
               {form.technicalSkills.slice(0, 24).map((s) => (
@@ -197,7 +210,7 @@ export default function ProfilePage() {
               </Select>
             </Field>
             <Field label="Preferred locations" hint="Comma separated, e.g. Hyderabad, Bangalore, Remote">
-              <Input value={form.preferredLocations.join(", ")} onChange={(e) => set("preferredLocations", list(e.target.value))} />
+              <Input value={listValue("preferredLocations", form.preferredLocations)} onChange={(e) => updateListField("preferredLocations", e.target.value, ",", (v) => set("preferredLocations", v))} />
             </Field>
             <Field label="Preferred domains">
               <div className="flex flex-wrap gap-2">
@@ -247,7 +260,7 @@ export default function ProfilePage() {
                     <Input value={p.title} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)))} placeholder="REST API with Spring Boot" />
                   </Field>
                   <Field label="Technologies (comma separated)">
-                    <Input value={p.technologies.join(", ")} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, technologies: list(e.target.value) } : x)))} placeholder="Java, Spring Boot, PostgreSQL" />
+                    <Input value={listValue(`proj-tech-${i}`, p.technologies)} onChange={(e) => updateListField(`proj-tech-${i}`, e.target.value, ",", (v) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, technologies: v } : x))))} placeholder="Java, Spring Boot, PostgreSQL" />
                   </Field>
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_200px_auto]">
@@ -265,7 +278,7 @@ export default function ProfilePage() {
                     </div>
                   </Field>
                   <div className="flex items-end">
-                    <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => set("projects", form.projects.filter((_, j) => j !== i))}>
+                    <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => { clearProjectTechDrafts(); set("projects", form.projects.filter((_, j) => j !== i)); }}>
                       Remove
                     </Button>
                   </div>
@@ -327,7 +340,7 @@ export default function ProfilePage() {
               Add certification
             </Button>
             <Field label="Achievements" hint="One per line.">
-              <Textarea value={form.achievements.join("\n")} onChange={(e) => set("achievements", e.target.value.split("\n").map((s) => s.trim()).filter(Boolean))} placeholder={"Winner, college hackathon 2025\nRanked 450 in CodeChef Starters"} />
+              <Textarea value={listValue("achievements", form.achievements, "\n")} onChange={(e) => updateListField("achievements", e.target.value, "\n", (v) => set("achievements", v))} placeholder={"Winner, college hackathon 2025\nRanked 450 in CodeChef Starters"} />
             </Field>
           </div>
         </Card>
