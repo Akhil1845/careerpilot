@@ -75,7 +75,7 @@ const SECTIONS: { title: string; items: (unread: number, isAdmin: boolean) => Na
   },
 ];
 
-export function Shell({ user, unread, aiMode, children }: { user: { id: number; fullName: string; email: string; role: string }; unread: number; aiMode: "llm" | "deterministic"; children: ReactNode }) {
+export function Shell({ user, unread, children }: { user: { id: number; fullName: string; email: string; role: string }; unread: number; children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -145,14 +145,6 @@ export function Shell({ user, unread, aiMode, children }: { user: { id: number; 
               </div>
             ))}
           </nav>
-
-          <div className="rounded-xl border border-line bg-surface-2 p-3 text-[12px] leading-relaxed text-muted">
-            <p className="mb-1 flex items-center gap-1.5 font-medium text-ink">
-              <Bot size={14} className="text-brand" />
-              {aiMode === "llm" ? "LLM provider active" : "Deterministic engines active"}
-            </p>
-            {aiMode === "llm" ? "Reasoning agents use your configured LLM provider; scores stay deterministic." : "No LLM configured. Extraction, scoring and verification run on deterministic rules — set OLLAMA_BASE_URL or an API key to add LLM reasoning."}
-          </div>
         </aside>
 
         {open ? <div className="fixed inset-0 z-40 bg-slate-900/30 lg:hidden" onClick={() => setOpen(false)} aria-hidden /> : null}
