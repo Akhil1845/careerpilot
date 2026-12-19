@@ -3,11 +3,12 @@ import { NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { eq, or } from "drizzle-orm";
 import { db } from "@/db";
-import { preferences, studentProfiles, users } from "@/db/schema";
+import { preferences, sessions, studentProfiles, users, passwordResetTokens, emailVerificationTokens } from "@/db/schema";
 import { createSession, hashPassword, logAudit, sessionCookieOptions } from "@/lib/auth";
 import { clientIp } from "@/lib/http";
 import {
   OAUTH_COOKIE,
+  decideGoogleAccountAction,
   googleConfigured,
   googleRedirectUri,
   resolveAppOrigin,
@@ -93,17 +94,39 @@ export async function GET(req: Request) {
 
     if (existingRows[0]) {
       const existing = existingRows[0];
-      if (!existing.isActive) return failRedirect("account_disabled");
+      const accountAction = decideGoogleAccountAction(existing, sub);
+      if (accountAction === "disabled") return failRedirect("account_disabled");
+      if (accountAction === "mismatch") return failRedirect("account_mismatch");
       userId = existing.id;
-      await db
-        .update(users)
-        .set({
-          googleSub: existing.googleSub ?? sub,
-          emailVerifiedAt: existing.emailVerifiedAt ?? now,
-          lastLoginAt: now,
-          updatedAt: now,
-        })
-        .where(eq(users.id, existing.id));
+      if (accountAction === "claim_and_reset_password") {
+        const replacementHash = await hashPassword(randomBytes(32).toString("hex"));
+        await db.transaction(async (tx) => {
+          await tx
+            .update(users)
+            .set({
+              googleSub: sub,
+              passwordHash: replacementHash,
+              hasPassword: false,
+              emailVerifiedAt: now,
+              lastLoginAt: now,
+              updatedAt: now,
+            })
+            .where(eq(users.id, existing.id));
+          await tx.delete(sessions).where(eq(sessions.userId, existing.id));
+          await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, existing.id));
+          await tx.delete(emailVerificationTokens).where(eq(emailVerificationTokens.userId, existing.id));
+        });
+      } else {
+        await db
+          .update(users)
+          .set({
+            googleSub: existing.googleSub ?? sub,
+            emailVerifiedAt: existing.emailVerifiedAt ?? now,
+            lastLoginAt: now,
+            updatedAt: now,
+          })
+          .where(eq(users.id, existing.id));
+      }
     } else {
       isNew = true;
       const randomPasswordHash = await hashPassword(randomBytes(32).toString("hex"));

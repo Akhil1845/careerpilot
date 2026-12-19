@@ -269,7 +269,7 @@ export async function upcomingContests(force = false): Promise<ProviderResult<Co
           name: String(c.title ?? "Contest"),
           startTime: new Date(start).toISOString(),
           durationMinutes: Math.round(Number(c.duration ?? 0) / 60),
-          url: `https://leetcode.com/contest/${String(c.titleSlug ?? "")}`,
+          url: `https://leetcode.com/contest/${encodeURIComponent(String(c.titleSlug ?? ""))}`,
         });
         count += 1;
         if (count >= 8) break;

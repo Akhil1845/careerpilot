@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeDatabaseUrl } from "../src/lib/db-url.ts";
 import { hashPassword, sha256, verifyPassword } from "../src/lib/password.ts";
-import { buildGoogleAuthUrl, createOAuthState, sanitizeNextPath, verifyOAuthState } from "../src/lib/oauth.ts";
+import {
+  buildGoogleAuthUrl,
+  createOAuthState,
+  decideGoogleAccountAction,
+  sanitizeNextPath,
+  verifyOAuthState,
+} from "../src/lib/oauth.ts";
 
 describe("normalizeDatabaseUrl", () => {
   it("adds sslmode=require and uselibpqcompat=true for Supabase pooler URLs", () => {
@@ -67,5 +73,22 @@ describe("Google OAuth state and PKCE", () => {
     assert.equal(url.origin, "https://accounts.google.com");
     assert.equal(url.searchParams.get("client_id"), "cid-123");
     assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  });
+
+  it("prevents OAuth pre-account takeover and rejects mismatched googleSub links", () => {
+    assert.equal(decideGoogleAccountAction({ isActive: false, googleSub: null, emailVerifiedAt: null }, "sub-1"), "disabled");
+    assert.equal(decideGoogleAccountAction({ isActive: true, googleSub: "sub-other", emailVerifiedAt: new Date() }, "sub-1"), "mismatch");
+    assert.equal(
+      decideGoogleAccountAction({ isActive: true, googleSub: null, emailVerifiedAt: null }, "sub-1"),
+      "claim_and_reset_password",
+    );
+    assert.equal(
+      decideGoogleAccountAction({ isActive: true, googleSub: null, emailVerifiedAt: new Date() }, "sub-1"),
+      "link_existing",
+    );
+    assert.equal(
+      decideGoogleAccountAction({ isActive: true, googleSub: "sub-1", emailVerifiedAt: new Date() }, "sub-1"),
+      "link_existing",
+    );
   });
 });

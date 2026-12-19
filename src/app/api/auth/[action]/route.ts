@@ -97,6 +97,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
         if (bootstrapCode) {
           if (adminCode === bootstrapCode) role = "admin";
         } else if (makeFirstAdmin) {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(91827364)`);
           const admins = await tx
             .select({ c: sql<number>`count(*)::int` })
             .from(users)

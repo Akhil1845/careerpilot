@@ -101,6 +101,22 @@ export function verifyOAuthState(cookieValue: string | undefined, returnedState:
   };
 }
 
+export type GoogleAccountAction = "disabled" | "mismatch" | "claim_and_reset_password" | "link_existing";
+
+/**
+ * Determines how to reconcile a verified Google sign-in against an existing user row.
+ * Prevents pre-account takeover when someone registered an unverified password before the mailbox owner signed in via Google.
+ */
+export function decideGoogleAccountAction(
+  existing: { isActive: boolean; googleSub: string | null; emailVerifiedAt: Date | null },
+  incomingSub: string,
+): GoogleAccountAction {
+  if (!existing.isActive) return "disabled";
+  if (existing.googleSub && existing.googleSub !== incomingSub) return "mismatch";
+  if (!existing.emailVerifiedAt && !existing.googleSub) return "claim_and_reset_password";
+  return "link_existing";
+}
+
 export function buildGoogleAuthUrl(params: { clientId: string; redirectUri: string; state: string; codeChallenge: string }): string {
   const qs = new URLSearchParams({
     client_id: params.clientId,
