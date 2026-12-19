@@ -25,6 +25,13 @@ export async function resolve(specifier, context, nextResolve) {
     return { shortCircuit: true, url: "data:text/javascript," };
   }
 
+  if (specifier === "next/server") {
+    const nextServer = path.resolve(ROOT, "node_modules", "next", "server.js");
+    if (existsSync(nextServer)) {
+      return { shortCircuit: true, url: pathToFileURL(nextServer).href };
+    }
+  }
+
   if (specifier.startsWith("@/")) {
     const target = path.resolve(ROOT, "src", specifier.slice(2));
     const resolved = tryResolveTs(target);
