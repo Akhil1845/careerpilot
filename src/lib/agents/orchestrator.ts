@@ -9,6 +9,7 @@ import { runMatchingAgent } from "@/lib/agents/matching";
 import { notifyHighMatches, runNotificationAgent } from "@/lib/agents/notification";
 import { runSecurityScan } from "@/lib/agents/security";
 import { cleanupExpiredData } from "@/lib/agents/dbintel";
+import { acquireLeaseLock, releaseLeaseLock } from "@/lib/http";
 
 type GlobalSched = typeof globalThis & { __cpManagerBusy?: boolean; __cpLastCleanup?: number; __cpLastSecurity?: number; __cpLastManager?: number };
 const g = globalThis as GlobalSched;
@@ -43,19 +44,20 @@ export type WorkflowResult = {
  * trigger are invoked, and a single-flight guard prevents overlapping runs.
  */
 export async function runManagerWorkflow(opts: WorkflowOptions = {}): Promise<WorkflowResult> {
-  if (g.__cpManagerBusy) {
-    return {
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      durationMs: 0,
-      discovery: { accepted: 0, fetched: 0, sourcesRun: 0 },
-      verification: { checked: 0, verified: 0, suspicious: 0, expired: 0 },
-      matching: { studentsProcessed: 0, notificationsSent: 0 },
-      notifications: { deadlines: 0 },
-      security: null,
-      skipped: "Another automation workflow is already running.",
-    };
-  }
+  const skipped = (reason: string): WorkflowResult => ({
+    startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+    durationMs: 0,
+    discovery: { accepted: 0, fetched: 0, sourcesRun: 0 },
+    verification: { checked: 0, verified: 0, suspicious: 0, expired: 0 },
+    matching: { studentsProcessed: 0, notificationsSent: 0 },
+    notifications: { deadlines: 0 },
+    security: null,
+    skipped: reason,
+  });
+  if (g.__cpManagerBusy) return skipped("Another automation workflow is already running.");
+  const leaseAcquired = await acquireLeaseLock("manager_workflow", 5 * 60_000);
+  if (!leaseAcquired) return skipped("Another automation workflow holds the database lease lock.");
   g.__cpManagerBusy = true;
   try {
     const { result } = await withAgentRun("manager", { triggeredBy: opts.triggeredBy ?? "scheduler" }, async (log) => {
@@ -125,6 +127,7 @@ export async function runManagerWorkflow(opts: WorkflowOptions = {}): Promise<Wo
     return result;
   } finally {
     g.__cpManagerBusy = false;
+    await releaseLeaseLock("manager_workflow");
   }
 }
 

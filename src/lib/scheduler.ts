@@ -3,6 +3,7 @@ import { desc, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { agentRuns, securityScans, sources } from "@/db/schema";
 import { runManagerWorkflow } from "@/lib/agents/orchestrator";
+import { acquireLeaseLock, releaseLeaseLock } from "@/lib/http";
 
 type SchedGlobal = typeof globalThis & { __cpSchedulerStarted?: boolean; __cpSchedulerTimer?: NodeJS.Timeout; __cpTickBusy?: boolean; __cpLastTickAt?: number; __cpLastSecurityRun?: number };
 const g = globalThis as SchedGlobal;
@@ -25,6 +26,8 @@ export const SCHEDULER_CONFIG = {
  */
 export async function runCronTick(opts: { triggeredBy?: string; force?: boolean } = {}): Promise<{ ran: boolean; reason: string; discovery?: boolean; workflow?: Awaited<ReturnType<typeof runManagerWorkflow>> }> {
   if (g.__cpTickBusy) return { ran: false, reason: "A tick is already in progress." };
+  const leaseAcquired = await acquireLeaseLock("cron_tick", 4 * 60_000);
+  if (!leaseAcquired) return { ran: false, reason: "Another worker currently holds the cron lease lock." };
   g.__cpTickBusy = true;
   try {
     const lastSourceRun = await db.select({ lastRunAt: sources.lastRunAt }).from(sources);
@@ -53,6 +56,7 @@ export async function runCronTick(opts: { triggeredBy?: string; force?: boolean 
     return { ran: false, reason: e instanceof Error ? e.message : "Unknown scheduler error" };
   } finally {
     g.__cpTickBusy = false;
+    await releaseLeaseLock("cron_tick");
   }
 }
 

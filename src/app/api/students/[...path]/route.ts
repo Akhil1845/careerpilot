@@ -352,22 +352,25 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
         if (!(file instanceof File)) return fail("Attach a PDF or DOCX file in the 'file' field.", 400);
         if (file.size === 0) return fail("The uploaded file is empty.", 422);
         if (file.size > MAX_RESUME_BYTES) return fail("File is larger than the 5 MB limit.", 422);
-        filename = (file.name || "resume").slice(0, 180);
+        filename = (file.name || "resume").replace(/[\r\n\0<>:"/\\|?*]+/g, "_").trim().slice(0, 180) || "resume";
         mimeType = file.type || "application/octet-stream";
         buffer = Buffer.from(await file.arrayBuffer());
       } else {
         const parsed = await parseJson(req, z.object({ text: z.string().min(120).max(120_000), filename: z.string().max(120).optional() }));
         if (parsed.error) return parsed.error;
         buffer = Buffer.from(parsed.data.text, "utf8");
-        filename = (parsed.data.filename ?? "pasted-resume.txt").slice(0, 180);
+        filename = (parsed.data.filename ?? "pasted-resume.txt").replace(/[\r\n\0<>:"/\\|?*]+/g, "_").trim().slice(0, 180) || "pasted-resume.txt";
         mimeType = "text/plain";
       }
 
       let text: string;
       let ocrUsed = false;
       if (mimeType === "text/plain" || filename.toLowerCase().endsWith(".txt")) {
+        const sample = buffer.subarray(0, 4096);
+        const hasBinaryBytes = sample.some((byte) => byte === 0 || (byte < 32 && byte !== 9 && byte !== 10 && byte !== 13));
+        if (hasBinaryBytes) return fail("Plain-text resume uploads must not contain binary data.", 422);
         text = buffer.toString("utf8").slice(0, 120_000);
-        if (text.trim().length < 80) return fail("The pasted text is too short to analyse.", 422);
+        if (text.trim().length < 80) return fail("The resume text is too short to analyse.", 422);
       } else {
         try {
           const parsedFile = await parseResume(buffer, mimeType, filename);

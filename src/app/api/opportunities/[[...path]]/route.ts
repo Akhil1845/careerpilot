@@ -275,8 +275,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
 
     if (action === "prepare") {
       const profile = await ensureProfile(user.id);
-      const parsed = await parseJson(req, z.object({ note: z.string().max(500).optional() }).partial()).catch(() => ({ data: {}, error: undefined }));
-      void parsed;
       const match = await getMatchFor(user.id, id);
       const prep = await prepareApplication({ userId: user.id, fullName: user.fullName, email: user.email, profile, opp, match, triggeredBy: "user" });
 

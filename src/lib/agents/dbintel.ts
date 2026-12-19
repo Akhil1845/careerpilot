@@ -1,9 +1,10 @@
 import "server-only";
-import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agentRuns,
   applications,
+  auditLogs,
   chatMessages,
   emailVerificationTokens,
   notifications,
@@ -142,7 +143,14 @@ export async function databaseHealth(): Promise<DatabaseHealth> {
   if (failing > 0) integrity.push({ level: "warning", message: `${failing} source(s) are failing or blocked — see source health for details.` });
   if (integrity.length === 0) integrity.push({ level: "info", message: "No structural integrity problems detected in the current data set." });
 
-  const oldRuns = await countOf(db.select({ c: sql<number>`count(*)::int` }).from(agentRuns).where(lt(agentRuns.startedAt, new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))));
+  const oldCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const oldRuns = await countOf(db.select({ c: sql<number>`count(*)::int` }).from(agentRuns).where(lt(agentRuns.startedAt, oldCutoff)));
+  const oldNotifications = await countOf(
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(notifications)
+      .where(and(isNotNull(notifications.readAt), lt(notifications.readAt, oldCutoff))),
+  );
 
   return {
     generatedAt: new Date().toISOString(),
@@ -160,7 +168,7 @@ export async function databaseHealth(): Promise<DatabaseHealth> {
     },
     sources: { total: sourceRows.length, healthy: sourceRows.length - failing - unconfigured, failing, unconfigured },
     integrity,
-    retention: { oldAgentRuns: oldRuns, oldNotifications: 0 },
+    retention: { oldAgentRuns: oldRuns, oldNotifications },
   };
 }
 
@@ -173,15 +181,23 @@ export async function databaseHealth(): Promise<DatabaseHealth> {
 export async function cleanupExpiredData(): Promise<{
   agentRuns: number;
   chatMessages: number;
+  notifications: number;
+  auditLogs: number;
   deactivatedOpportunities: number;
   deletedOpportunities: number;
 }> {
   const now = new Date();
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const archiveCutoff = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
 
   const runs = await db.delete(agentRuns).where(lt(agentRuns.startedAt, cutoff)).returning({ id: agentRuns.id });
-  const chats = await db.delete(chatMessages).where(lt(chatMessages.createdAt, new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000))).returning({ id: chatMessages.id });
+  const chats = await db.delete(chatMessages).where(lt(chatMessages.createdAt, archiveCutoff)).returning({ id: chatMessages.id });
+  const readNotifs = await db
+    .delete(notifications)
+    .where(and(isNotNull(notifications.readAt), lt(notifications.readAt, cutoff)))
+    .returning({ id: notifications.id });
+  const oldAudits = await db.delete(auditLogs).where(lt(auditLogs.createdAt, archiveCutoff)).returning({ id: auditLogs.id });
   await db.delete(sessions).where(lt(sessions.expiresAt, now));
   await db.delete(passwordResetTokens).where(lt(passwordResetTokens.expiresAt, cutoff));
   await db.delete(emailVerificationTokens).where(lt(emailVerificationTokens.expiresAt, cutoff));
@@ -207,6 +223,8 @@ export async function cleanupExpiredData(): Promise<{
   return {
     agentRuns: runs.length,
     chatMessages: chats.length,
+    notifications: readNotifs.length,
+    auditLogs: oldAudits.length,
     deactivatedOpportunities: deactivated.length,
     deletedOpportunities: deleted.length,
   };

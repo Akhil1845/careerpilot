@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { applications, notifications, opportunities, opportunityMatches, savedOpportunities, sources, studentProfiles } from "@/db/schema";
+import { applications, notifications, opportunities, opportunityMatches, resumes, savedOpportunities, sources, studentProfiles } from "@/db/schema";
 import { ensureProfile, getSessionUser } from "@/lib/auth";
 import { fail, ok, serverError } from "@/lib/http";
 import { computeCompletion, missingProfileFields } from "@/lib/profile";
@@ -18,21 +18,21 @@ export async function GET() {
     const profile = await ensureProfile(user.id);
     const skills = profile.technicalSkills ?? [];
 
-    const [oppCounts, appCounts, appsByStatus, matchCounts, bestRows, trackedDeadlines, closingSoon, recentNotifications, savedCount, domainRows, weeklyRows, lastSource, ai] = await Promise.all([
+    const [oppCounts, appCounts, appsByStatus, matchCounts, bestRows, trackedDeadlines, closingSoon, recentNotifications, savedCount, resumeCountRows, domainRows, weeklyRows, lastSource, ai] = await Promise.all([
       db
         .select({
           total: sql<number>`count(*)::int`,
-          active: sql<number>`sum(case when is_active and verification_status not in ('rejected','expired') and (deadline is null or deadline > now()) then 1 else 0 end)::int`,
-          newToday: sql<number>`sum(case when first_seen_at > now() - interval '1 day' then 1 else 0 end)::int`,
-          internships: sql<number>`sum(case when opportunity_type = 'internship' then 1 else 0 end)::int`,
+          active: sql<number>`coalesce(sum(case when is_active and verification_status not in ('rejected','expired') and (deadline is null or deadline > now()) then 1 else 0 end), 0)::int`,
+          newToday: sql<number>`coalesce(sum(case when first_seen_at > now() - interval '1 day' then 1 else 0 end), 0)::int`,
+          internships: sql<number>`coalesce(sum(case when opportunity_type = 'internship' then 1 else 0 end), 0)::int`,
         })
         .from(opportunities),
       db
         .select({
           total: sql<number>`count(*)::int`,
-          submitted: sql<number>`sum(case when status in ('applied','assessment','interview','selected') then 1 else 0 end)::int`,
-          selected: sql<number>`sum(case when status = 'selected' then 1 else 0 end)::int`,
-          rejected: sql<number>`sum(case when status = 'rejected' then 1 else 0 end)::int`,
+          submitted: sql<number>`coalesce(sum(case when status in ('applied','assessment','interview','selected') then 1 else 0 end), 0)::int`,
+          selected: sql<number>`coalesce(sum(case when status = 'selected' then 1 else 0 end), 0)::int`,
+          rejected: sql<number>`coalesce(sum(case when status = 'rejected' then 1 else 0 end), 0)::int`,
         })
         .from(applications)
         .where(eq(applications.userId, user.id)),
@@ -40,9 +40,9 @@ export async function GET() {
       db
         .select({
           total: sql<number>`count(*)::int`,
-          high: sql<number>`sum(case when ${opportunityMatches.score} >= 70 then 1 else 0 end)::int`,
-          eligible: sql<number>`sum(case when ${opportunityMatches.eligibility} in ('eligible','likely_eligible') then 1 else 0 end)::int`,
-          eligibleInternships: sql<number>`sum(case when ${opportunityMatches.eligibility} in ('eligible','likely_eligible') and ${opportunities.opportunityType} = 'internship' then 1 else 0 end)::int`,
+          high: sql<number>`coalesce(sum(case when ${opportunityMatches.score} >= 70 then 1 else 0 end), 0)::int`,
+          eligible: sql<number>`coalesce(sum(case when ${opportunityMatches.eligibility} in ('eligible','likely_eligible') then 1 else 0 end), 0)::int`,
+          eligibleInternships: sql<number>`coalesce(sum(case when ${opportunityMatches.eligibility} in ('eligible','likely_eligible') and ${opportunities.opportunityType} = 'internship' then 1 else 0 end), 0)::int`,
         })
         .from(opportunityMatches)
         .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
@@ -84,6 +84,7 @@ export async function GET() {
         .where(and(eq(opportunityMatches.userId, user.id), isNotNull(opportunities.deadline), lte(opportunities.deadline, new Date(Date.now() + 7 * 86400000)), gte(opportunities.deadline, new Date()))),
       db.select().from(notifications).where(eq(notifications.userId, user.id)).orderBy(desc(notifications.createdAt)).limit(5),
       db.select({ c: sql<number>`count(*)::int` }).from(savedOpportunities).where(eq(savedOpportunities.userId, user.id)),
+      db.select({ c: sql<number>`count(*)::int` }).from(resumes).where(eq(resumes.userId, user.id)),
       db
         .select({ domain: opportunities.domain, count: sql<number>`count(*)::int`, avgScore: sql<number>`coalesce(round(avg(${opportunityMatches.score})), 0)::int` })
         .from(opportunityMatches)
@@ -136,7 +137,7 @@ export async function GET() {
         missingFields: missingProfileFields(profile),
         skillsDetected: skills,
         targetRole: profile.targetRole,
-        resumeUploaded: false,
+        resumeUploaded: (resumeCountRows[0]?.c ?? 0) > 0,
       },
       opportunities: oppCounts[0],
       matches: matchCounts[0],
