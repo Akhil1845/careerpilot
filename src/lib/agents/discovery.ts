@@ -7,9 +7,9 @@ import { CONNECTORS, CONNECTOR_BY_KEY, HttpFetchError, type Connector, type RawO
 import { classifyDomain, extractSkillsFromText, isTechnicalSkill, normalizeKnownSkills } from "@/lib/skills";
 import { trimError, withAgentRun } from "@/lib/agents/run";
 
-const INTERN_RE = /\b(intern|internship|interns|trainee|apprentice|apprenticeship|graduate program|graduate scheme|working student|praktikum|placement|co-?op|fresher|entry[- ]level|junior)\b/i;
+const INTERN_RE = /\b(intern|internship|interns|trainee|apprentice|apprenticeship|graduate program|graduate scheme|new grad|university grad|early career|working student|praktikum|placement|co-?op|fresher|entry[- ]level|junior)\b/i;
 /** Titles must look like a technology / data role; descriptions are too noisy to decide this. */
-const TECH_TITLE_RE = /\b(software|developer|programmer|programming|engineering|engineer|data|analyst|analytics|scientist|machine learning|ml|ai|artificial intelligence|devops|sre|site reliability|cloud|platform|security|cyber|soc|qa|quality assurance|test|tester|testing|mobile|android|ios|frontend|front end|backend|back end|full[- ]?stack|fullstack|web|java|python|react|node|database|dba|sde|technical|it support|systems?|network|embedded|firmware|robotics|automation)\b/i;
+const TECH_TITLE_RE = /\b(software|developer|programmer|programming|engineering|engineer|technical staff|member of technical staff|research scientist|research engineer|forward deployed|architect|infrastructure|data|analyst|analytics|scientist|machine learning|deep learning|applied ai|ml|ai|artificial intelligence|devops|sre|site reliability|cloud|platform|security|cyber|soc|qa|quality assurance|test|tester|testing|mobile|android|ios|frontend|front end|backend|back end|full[- ]?stack|fullstack|web|java|python|react|node|database|dba|sde|technical|it support|systems?|network|embedded|firmware|robotics|autonomous|perception|compiler|kernel|automation)\b/i;
 const TECH_DOMAINS = new Set(["software_engineering", "data", "ai_ml", "mobile", "devops", "qa", "security"]);
 
 export function fingerprintOf(company: string, title: string, location: string | null | undefined): string {

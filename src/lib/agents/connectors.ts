@@ -50,10 +50,33 @@ export type Connector = {
 
 const UA = "CareerPilot/1.0 (student career platform; respects robots.txt and provider rate limits)";
 
-const DEFAULT_GREENHOUSE_TOKENS = ["stripe", "anthropic", "databricks", "cloudflare", "figma", "airbnb", "discord"];
+const DEFAULT_GREENHOUSE_TOKENS = [
+  "stripe",
+  "anthropic",
+  "databricks",
+  "cloudflare",
+  "figma",
+  "airbnb",
+  "discord",
+  "waymo",
+  "spacex",
+  "coinbase",
+  "dropbox",
+  "reddit",
+  "pinterest",
+  "scaleai",
+  "gitlab",
+  "twilio",
+  "mongodb",
+  "lyft",
+  "duolingo",
+  "asana",
+  "robinhood",
+  "brex",
+];
 const DEFAULT_LEVER_TOKENS = ["palantir"];
-const DEFAULT_ASHBY_BOARDS = ["openai", "notion", "linear", "perplexity"];
-const DEFAULT_SMARTRECRUITERS_COMPANIES = ["BoschGroup"];
+const DEFAULT_ASHBY_BOARDS = ["openai", "notion", "linear", "perplexity", "ramp", "cohere", "elevenlabs", "supabase"];
+const DEFAULT_SMARTRECRUITERS_COMPANIES = ["BoschGroup", "ServiceNow"];
 const DEFAULT_ENTERPRISE_QUERIES = [
   "Google software engineer intern",
   "Microsoft software engineer intern",
@@ -63,11 +86,18 @@ const DEFAULT_ENTERPRISE_QUERIES = [
 
 const COMPANY_DISPLAY_NAMES: Record<string, string> = {
   openai: "OpenAI",
+  scaleai: "Scale AI",
+  spacex: "SpaceX",
+  gitlab: "GitLab",
+  mongodb: "MongoDB",
+  elevenlabs: "ElevenLabs",
+  waymo: "Waymo (Alphabet)",
   BoschGroup: "Bosch Group",
+  ServiceNow: "ServiceNow",
 };
 
 const PRIORITY_ROLE_RE =
-  /\b(intern|internship|software|developer|engineer|data|ml|ai|cloud|devops|security|qa|full[- ]?stack|frontend|backend|sde|graduate|entry)\b/i;
+  /\b(intern|internship|new grad|university grad|software|developer|engineer|technical staff|research scientist|research engineer|data|ml|ai|cloud|devops|security|qa|full[- ]?stack|frontend|backend|sde|architect|infrastructure|graduate|entry)\b/i;
 
 export function parseBoardList(envValue: string | undefined, defaults: string[]): string[] {
   const raw = envValue?.trim();
@@ -286,13 +316,14 @@ const remoteok: Connector = {
 
 const greenhouse: Connector = {
   key: "greenhouse",
-  name: "Greenhouse Company Boards (Stripe, Anthropic, Databricks, Figma, Airbnb...)",
+  name: "Greenhouse Top-Tier Boards (Waymo, SpaceX, Stripe, Anthropic, Databricks...)",
   kind: "board",
   homepage: "https://www.greenhouse.io/",
   docsUrl: "https://developers.greenhouse.io/job-board.html",
   authRequirement: "none",
   requiredEnv: [],
-  permittedUseNote: "Public Greenhouse Job Board JSON endpoints for famous tech companies (defaults include Stripe, Anthropic, Databricks, Cloudflare, Figma, Airbnb, Discord; override with GREENHOUSE_BOARD_TOKENS).",
+  permittedUseNote:
+    "Public Greenhouse Job Board JSON endpoints across 22 verified top-tier companies (Waymo, SpaceX, Stripe, Anthropic, Databricks, Cloudflare, Figma, Airbnb, Coinbase, Reddit, MongoDB, GitLab, Scale AI, Robinhood, etc.; override with GREENHOUSE_BOARD_TOKENS).",
   maxPages: 1,
   configured: () => parseBoardList(process.env.GREENHOUSE_BOARD_TOKENS, DEFAULT_GREENHOUSE_TOKENS).length > 0,
   async fetchPage() {
@@ -300,39 +331,64 @@ const greenhouse: Connector = {
     const items: RawOpportunity[] = [];
     let fetched = 0;
 
-    const results = await Promise.allSettled(
+    // Fetch lightweight job indexes first so large boards (e.g. SpaceX 3500+ roles) never bloat memory
+    const indexResults = await Promise.allSettled(
       tokens.map(async (token) => {
-        const json = (await getJson(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}/jobs?content=true`)) as { jobs?: unknown[] };
+        const json = (await getJson(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}/jobs`)) as { jobs?: unknown[] };
         const rows = asArray(json.jobs) as Record<string, unknown>[];
         const selected = pickPrioritizedRows(
           rows,
           (o) => str(o.title),
           (o) => toDate(o.updated_at),
-          25,
+          10,
         );
         return { token, total: rows.length, selected };
       }),
     );
 
-    for (const res of results) {
+    const detailTasks: { token: string; summary: Record<string, unknown> }[] = [];
+    for (const res of indexResults) {
       if (res.status !== "fulfilled") continue;
-      const { token, total, selected } = res.value;
-      fetched += total;
-      const company = formatCompanyName(token);
-      for (const o of selected) {
-        const loc = (o.location ?? {}) as Record<string, unknown>;
-        items.push({
-          sourceId: `${token}:${str(o.id)}`,
-          url: str(o.absolute_url),
-          title: str(o.title),
-          company,
-          description: stripHtml(str(o.content)),
-          location: str(loc.name) || null,
-          remote: /remote/i.test(str(loc.name)),
-          postedAt: toDate(o.updated_at),
-        });
+      fetched += res.value.total;
+      for (const summary of res.value.selected) {
+        detailTasks.push({ token: res.value.token, summary });
       }
     }
+
+    // Fetch full descriptions for selected top roles with bounded concurrency
+    const concurrency = 14;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, detailTasks.length) }, async () => {
+      while (cursor < detailTasks.length) {
+        const task = detailTasks[cursor++]!;
+        const { token, summary } = task;
+        const company = formatCompanyName(token);
+        const loc = (summary.location ?? {}) as Record<string, unknown>;
+        let contentHtml = "";
+        try {
+          const detail = (await getJson(
+            `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}/jobs/${encodeURIComponent(str(summary.id))}`,
+            {},
+            0,
+          )) as Record<string, unknown>;
+          contentHtml = str(detail.content);
+        } catch {
+          // Keep summary metadata even if individual detail fetch times out
+        }
+        items.push({
+          sourceId: `${token}:${str(summary.id)}`,
+          url: str(summary.absolute_url),
+          title: str(summary.title),
+          company,
+          description: stripHtml(contentHtml),
+          location: str(loc.name) || null,
+          remote: /remote/i.test(str(loc.name)),
+          postedAt: toDate(summary.updated_at),
+        });
+      }
+    });
+    await Promise.all(workers);
+
     return { items, hasMore: false, fetched };
   },
 };
@@ -398,13 +454,14 @@ const lever: Connector = {
 
 const ashby: Connector = {
   key: "ashby",
-  name: "Ashby Company Boards (OpenAI, Notion, Linear, Perplexity)",
+  name: "Ashby Top-Tier AI & Tech Boards (OpenAI, Notion, Linear, Perplexity, Ramp...)",
   kind: "board",
   homepage: "https://www.ashbyhq.com/",
   docsUrl: "https://developers.ashbyhq.com/reference/job-postings-api",
   authRequirement: "none",
   requiredEnv: [],
-  permittedUseNote: "Official Ashby public Job Postings JSON API (defaults include OpenAI, Notion, Linear, Perplexity; override with ASHBY_BOARD_TOKENS).",
+  permittedUseNote:
+    "Official Ashby public Job Postings JSON API (defaults include OpenAI, Notion, Linear, Perplexity, Ramp, Cohere, ElevenLabs, Supabase; override with ASHBY_BOARD_TOKENS).",
   maxPages: 1,
   configured: () => parseBoardList(process.env.ASHBY_BOARD_TOKENS, DEFAULT_ASHBY_BOARDS).length > 0,
   async fetchPage() {
@@ -420,7 +477,7 @@ const ashby: Connector = {
           rows,
           (o) => str(o.title),
           (o) => toDate(o.publishedAt),
-          30,
+          20,
         );
         return { board, total: rows.length, selected };
       }),
@@ -457,13 +514,13 @@ const ashby: Connector = {
 
 const smartrecruiters: Connector = {
   key: "smartrecruiters",
-  name: "SmartRecruiters Company Boards (Bosch Group...)",
+  name: "SmartRecruiters Enterprise Boards (Bosch Group, ServiceNow)",
   kind: "board",
   homepage: "https://www.smartrecruiters.com/",
   docsUrl: "https://developers.smartrecruiters.com/",
   authRequirement: "none",
   requiredEnv: [],
-  permittedUseNote: "Official SmartRecruiters public Posting API (defaults include BoschGroup; override with SMARTRECRUITERS_COMPANIES).",
+  permittedUseNote: "Official SmartRecruiters public Posting API (defaults include BoschGroup, ServiceNow; override with SMARTRECRUITERS_COMPANIES).",
   maxPages: 1,
   configured: () => parseBoardList(process.env.SMARTRECRUITERS_COMPANIES, DEFAULT_SMARTRECRUITERS_COMPANIES).length > 0,
   async fetchPage() {
