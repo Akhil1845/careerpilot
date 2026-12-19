@@ -21,6 +21,35 @@ function applyState(opp: { deadline: Date | null; verificationStatus: string }, 
   return saved ? "saved" : "apply_now";
 }
 
+function buildFilterConditions(url: URL, opts: { allowExpiredFilter?: boolean } = {}): SQL[] {
+  const q = url.searchParams.get("q")?.trim().slice(0, 100) ?? "";
+  const type = url.searchParams.get("type");
+  const remote = url.searchParams.get("remote");
+  const location = url.searchParams.get("location")?.trim().slice(0, 80) ?? "";
+  const source = url.searchParams.get("source");
+  const status = url.searchParams.get("status");
+  const skill = url.searchParams.get("skill")?.trim().slice(0, 60) ?? "";
+  const closing = url.searchParams.get("closing") === "1";
+
+  const conds: SQL[] = [eq(opportunities.isActive, true), ne(opportunities.verificationStatus, "rejected")];
+  if (!opts.allowExpiredFilter || status !== "expired") {
+    conds.push(ne(opportunities.verificationStatus, "expired"));
+    conds.push(sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`);
+  }
+  if (q) {
+    const like = `%${q}%`;
+    conds.push(or(ilike(opportunities.title, like), ilike(opportunities.company, like), ilike(opportunities.description, like))!);
+  }
+  if (type === "internship" || type === "job") conds.push(eq(opportunities.opportunityType, type));
+  if (remote === "1") conds.push(eq(opportunities.remoteType, "remote"));
+  if (location) conds.push(ilike(opportunities.location, `%${location}%`));
+  if (source) conds.push(eq(opportunities.sourceKey, source.slice(0, 60)));
+  if (status) conds.push(eq(opportunities.verificationStatus, status.slice(0, 30)));
+  if (skill) conds.push(sql`${opportunities.requiredSkills}::text ilike ${"%" + skill + "%"}`);
+  if (closing) conds.push(and(isNotNull(opportunities.deadline), lte(opportunities.deadline, new Date(Date.now() + 7 * 86400000)))!);
+  return conds;
+}
+
 export async function GET(req: Request, ctx: { params: Promise<{ path?: string[] }> }) {
   const user = await getSessionUser();
   if (!user) return fail("Authentication required.", 401);
@@ -29,34 +58,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
 
   try {
     if (path.length === 0) {
-      const q = url.searchParams.get("q")?.trim().slice(0, 100) ?? "";
-      const type = url.searchParams.get("type");
-      const remote = url.searchParams.get("remote");
-      const location = url.searchParams.get("location")?.trim().slice(0, 80) ?? "";
-      const source = url.searchParams.get("source");
-      const status = url.searchParams.get("status");
-      const skill = url.searchParams.get("skill")?.trim().slice(0, 60) ?? "";
-      const closing = url.searchParams.get("closing") === "1";
       const sort = url.searchParams.get("sort") ?? "recent";
       const limit = parseBoundedInt(url.searchParams.get("limit"), 24, 1, 60);
       const page = parseBoundedInt(url.searchParams.get("page"), 1, 1, 500);
-
-      const conds: SQL[] = [eq(opportunities.isActive, true), ne(opportunities.verificationStatus, "rejected")];
-      if (status !== "expired") {
-        conds.push(ne(opportunities.verificationStatus, "expired"));
-        conds.push(sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`);
-      }
-      if (q) {
-        const like = `%${q}%`;
-        conds.push(or(ilike(opportunities.title, like), ilike(opportunities.company, like), ilike(opportunities.description, like))!);
-      }
-      if (type === "internship" || type === "job") conds.push(eq(opportunities.opportunityType, type));
-      if (remote === "1") conds.push(eq(opportunities.remoteType, "remote"));
-      if (location) conds.push(ilike(opportunities.location, `%${location}%`));
-      if (source) conds.push(eq(opportunities.sourceKey, source.slice(0, 60)));
-      if (status) conds.push(eq(opportunities.verificationStatus, status.slice(0, 30)));
-      if (skill) conds.push(sql`${opportunities.requiredSkills}::text ilike ${"%" + skill + "%"}`);
-      if (closing) conds.push(and(isNotNull(opportunities.deadline), lte(opportunities.deadline, new Date(Date.now() + 7 * 86400000)))!);
+      const conds = buildFilterConditions(url, { allowExpiredFilter: true });
 
       const orderBy =
         sort === "match"
@@ -108,16 +113,20 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
     if (path[0] === "recommendations") {
       const minScore = parseBoundedInt(url.searchParams.get("minScore"), 0, 0, 100);
       const onlyEligible = url.searchParams.get("eligible") === "1";
-      const limit = parseBoundedInt(url.searchParams.get("limit"), 30, 1, 60);
-      const conds: SQL[] = [
-        eq(opportunityMatches.userId, user.id),
-        eq(opportunities.isActive, true),
-        ne(opportunities.verificationStatus, "rejected"),
-        ne(opportunities.verificationStatus, "expired"),
-        sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`,
-      ];
+      const sort = url.searchParams.get("sort") ?? "match";
+      const limit = parseBoundedInt(url.searchParams.get("limit"), 24, 1, 60);
+      const page = parseBoundedInt(url.searchParams.get("page"), 1, 1, 500);
+      const conds: SQL[] = [eq(opportunityMatches.userId, user.id), ...buildFilterConditions(url, { allowExpiredFilter: false })];
       if (minScore > 0) conds.push(sql`${opportunityMatches.score} >= ${minScore}`);
       if (onlyEligible) conds.push(inArray(opportunityMatches.eligibility, ["eligible", "likely_eligible"]));
+
+      const orderBy =
+        sort === "deadline"
+          ? [asc(sql`coalesce(${opportunities.deadline}, now() + interval '365 days')`), desc(opportunityMatches.score)]
+          : sort === "recent"
+            ? [desc(sql`coalesce(${opportunities.postedAt}, ${opportunities.firstSeenAt})`), desc(opportunityMatches.score)]
+            : [desc(opportunityMatches.score), desc(opportunities.postedAt)];
+
       const rows = await db
         .select({ o: opportunities, m: opportunityMatches, savedId: savedOpportunities.id, applicationStatus: applications.status })
         .from(opportunityMatches)
@@ -125,8 +134,17 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
         .leftJoin(savedOpportunities, and(eq(savedOpportunities.opportunityId, opportunities.id), eq(savedOpportunities.userId, user.id)))
         .leftJoin(applications, and(eq(applications.opportunityId, opportunities.id), eq(applications.userId, user.id)))
         .where(and(...conds))
-        .orderBy(desc(opportunityMatches.score), desc(opportunities.postedAt))
-        .limit(limit);
+        .orderBy(...orderBy)
+        .limit(limit)
+        .offset((page - 1) * limit);
+
+      const countRows = await db
+        .select({ c: sql<number>`count(*)::int` })
+        .from(opportunityMatches)
+        .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
+        .where(and(...conds));
+      const lastScan = await db.select({ at: sql<Date>`max(last_success_at)` }).from(sources);
+
       return ok({
         items: rows.map((r) => ({
           ...r.o,
@@ -143,6 +161,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
           applyState: applyState(r.o, r.applicationStatus, Boolean(r.savedId)),
         })),
         count: rows.length,
+        total: countRows[0]?.c ?? rows.length,
+        page,
+        limit,
+        lastSourceSuccessAt: lastScan[0]?.at ?? null,
       });
     }
 

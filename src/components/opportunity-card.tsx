@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ArrowUpRight, Bookmark, BookmarkCheck, CalendarClock, CheckCircle2, Copy, FileText, MapPin, Send, Sparkles, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, Bookmark, BookmarkCheck, CalendarClock, CheckCircle2, Copy, Download, FileText, MapPin, Send, Sparkles, TriangleAlert } from "lucide-react";
 import { Badge, Button, Modal, ScoreRing, SkillChip, useToast } from "@/components/ui";
 import { api, cx, daysUntil, ELIGIBILITY_LABELS, fmtDate, fmtRelative, VERIFICATION_LABELS } from "@/lib/client";
+import { coverLetterDocxBlob, triggerBlobDownload } from "@/lib/export-doc";
 import { safeHttpUrl } from "@/lib/url";
 
 export type OpportunityCardItem = {
@@ -121,6 +122,28 @@ export function OpportunityCard({ item, onChanged, showMatch = true }: { item: O
     }
   }
 
+  async function downloadCoverLetterDocx() {
+    if (!prep) return;
+    setBusy("docx");
+    try {
+      const blob = await coverLetterDocxBlob({
+        title: item.title,
+        company: item.company,
+        coverLetter: prep.coverLetter,
+        emailSubject: prep.emailDraft.subject,
+        emailBody: prep.emailDraft.body,
+        resumeSuggestions: prep.resumeSuggestions,
+      });
+      const slug = `${item.company || "company"}-${item.title}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60);
+      triggerBlobDownload(blob, `${slug}-application-pack.docx`);
+      push("Downloaded Word (.docx) application pack.", "success");
+    } catch {
+      push("Could not generate the Word document.", "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <article className="cp-enter flex flex-col gap-3.5 rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(16,24,40,0.04)] transition-shadow hover:shadow-[0_10px_30px_-20px_rgba(16,24,40,0.35)]">
       <div className="flex items-start gap-3">
@@ -222,9 +245,14 @@ export function OpportunityCard({ item, onChanged, showMatch = true }: { item: O
         footer={
           <>
             {prep ? (
-              <Button variant="secondary" size="sm" icon={<Copy size={14} />} onClick={() => copy(prep.coverLetter, "Cover letter")}>
-                Copy cover letter
-              </Button>
+              <>
+                <Button variant="secondary" size="sm" icon={<Copy size={14} />} onClick={() => copy(prep.coverLetter, "Cover letter")}>
+                  Copy cover letter
+                </Button>
+                <Button variant="secondary" size="sm" icon={<Download size={14} />} loading={busy === "docx"} onClick={downloadCoverLetterDocx}>
+                  Download .docx
+                </Button>
+              </>
             ) : null}
             {applyHref ? (
               <a href={applyHref} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3 py-1.5 text-[13px] font-medium text-white hover:bg-brand-dark">

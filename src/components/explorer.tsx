@@ -58,6 +58,9 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
   const [source, setSource] = useState("");
   const [remote, setRemote] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [eligibleOnly, setEligibleOnly] = useState(false);
+  const [minScore, setMinScore] = useState("0");
+  const [typeFilter, setTypeFilter] = useState("");
   const [sort, setSort] = useState(mode === "recommended" ? "match" : "recent");
   const [page, setPage] = useState(1);
   const [discovering, setDiscovering] = useState(false);
@@ -65,20 +68,22 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
   const [showFilters, setShowFilters] = useState(false);
 
   const url = useMemo(() => {
-    if (mode === "recommended") {
-      const p = new URLSearchParams({ limit: "40" });
-      if (query) p.set("minScore", "0");
-      return `/api/opportunities/recommendations?${p.toString()}`;
-    }
-    const p = new URLSearchParams({ type: mode === "internships" ? "internship" : "job", page: String(page), limit: "24", sort });
+    const p = new URLSearchParams({ page: String(page), limit: "24", sort });
     if (query) p.set("q", query);
     if (location) p.set("location", location);
     if (skill) p.set("skill", skill);
     if (source) p.set("source", source);
     if (remote) p.set("remote", "1");
     if (closing) p.set("closing", "1");
+    if (mode === "recommended") {
+      if (typeFilter) p.set("type", typeFilter);
+      if (eligibleOnly) p.set("eligible", "1");
+      if (minScore !== "0") p.set("minScore", minScore);
+      return `/api/opportunities/recommendations?${p.toString()}`;
+    }
+    p.set("type", mode === "internships" ? "internship" : "job");
     return `/api/opportunities?${p.toString()}`;
-  }, [mode, page, query, location, skill, source, remote, closing, sort]);
+  }, [mode, page, query, location, skill, source, remote, closing, eligibleOnly, minScore, typeFilter, sort]);
 
   const { data, error, loading, refetch } = useApi<ListResponse & { count?: number }>(url, [refreshKey]);
   const { data: sourcesData } = useApi<SourcesResponse>("/api/opportunities/sources");
@@ -128,32 +133,22 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
 
       <Card className="mb-5">
         <div className="flex flex-wrap items-center gap-2">
-          {mode !== "recommended" ? (
-            <>
-              <div className="relative min-w-[200px] flex-1">
-                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <Input value={query} onChange={(e) => updateFilter(() => setQuery(e.target.value))} placeholder="Search title, company or description" className="pl-9" aria-label="Search opportunities" />
-              </div>
-              <Button variant="secondary" icon={<Filter size={15} />} onClick={() => setShowFilters((v) => !v)}>
-                Filters {(location || skill || source || remote || closing) ? "•" : ""}
-              </Button>
-              <Select value={sort} onChange={(e) => updateFilter(() => setSort(e.target.value))} className="w-auto" aria-label="Sort order">
-                <option value="recent">Newest first</option>
-                <option value="match">Best match first</option>
-                <option value="deadline">Closing soonest</option>
-              </Select>
-            </>
-          ) : (
-            <p className="text-[13px] text-muted">
-              {data?.lastSourceSuccessAt ? `Matching recalculated against listings discovered up to ${fmtRelative(data.lastSourceSuccessAt)}.` : "Run a discovery refresh to pull listings, then matches will appear here."}
-              <button onClick={() => setRefreshKey((k) => k + 1)} className="ml-2 font-medium text-brand hover:underline">
-                Refresh
-              </button>
-            </p>
-          )}
+          <div className="relative min-w-[200px] flex-1">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <Input value={query} onChange={(e) => updateFilter(() => setQuery(e.target.value))} placeholder="Search title, company or description" className="pl-9" aria-label="Search opportunities" />
+          </div>
+          <Button variant="secondary" icon={<Filter size={15} />} onClick={() => setShowFilters((v) => !v)}>
+            Filters {(location || skill || source || remote || closing || eligibleOnly || minScore !== "0" || typeFilter) ? "•" : ""}
+          </Button>
+          <Select value={sort} onChange={(e) => updateFilter(() => setSort(e.target.value))} className="w-auto" aria-label="Sort order">
+            {mode === "recommended" ? <option value="match">Best match first</option> : null}
+            <option value="recent">Newest first</option>
+            {mode !== "recommended" ? <option value="match">Best match first</option> : null}
+            <option value="deadline">Closing soonest</option>
+          </Select>
         </div>
 
-        {showFilters && mode !== "recommended" ? (
+        {showFilters ? (
           <div className="mt-4 grid gap-3 border-t border-line pt-4 sm:grid-cols-2 lg:grid-cols-4">
             <Input value={location} onChange={(e) => updateFilter(() => setLocation(e.target.value))} placeholder="Location (e.g. Hyderabad)" aria-label="Location filter" />
             <Input value={skill} onChange={(e) => updateFilter(() => setSkill(e.target.value))} placeholder="Required skill (e.g. Java)" aria-label="Skill filter" />
@@ -165,7 +160,22 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
                 </option>
               ))}
             </Select>
-            <div className="flex items-center gap-4">
+            {mode === "recommended" ? (
+              <>
+                <Select value={minScore} onChange={(e) => updateFilter(() => setMinScore(e.target.value))} aria-label="Minimum match score">
+                  <option value="0">Any match score</option>
+                  <option value="50">50%+ match</option>
+                  <option value="70">70%+ match</option>
+                  <option value="80">80%+ match</option>
+                </Select>
+                <Select value={typeFilter} onChange={(e) => updateFilter(() => setTypeFilter(e.target.value))} aria-label="Opportunity type">
+                  <option value="">Internships &amp; Jobs</option>
+                  <option value="internship">Internships only</option>
+                  <option value="job">Jobs only</option>
+                </Select>
+              </>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-4">
               <label className="inline-flex items-center gap-2 text-[13px] text-slate-600">
                 <input type="checkbox" checked={remote} onChange={(e) => updateFilter(() => setRemote(e.target.checked))} className="h-4 w-4 rounded border-line accent-indigo-600" />
                 Remote only
@@ -174,8 +184,14 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
                 <input type="checkbox" checked={closing} onChange={(e) => updateFilter(() => setClosing(e.target.checked))} className="h-4 w-4 rounded border-line accent-indigo-600" />
                 Closing in 7 days
               </label>
+              {mode === "recommended" ? (
+                <label className="inline-flex items-center gap-2 text-[13px] text-slate-600">
+                  <input type="checkbox" checked={eligibleOnly} onChange={(e) => updateFilter(() => setEligibleOnly(e.target.checked))} className="h-4 w-4 rounded border-line accent-indigo-600" />
+                  Eligible only
+                </label>
+              ) : null}
             </div>
-            {(location || skill || source || remote || closing) && (
+            {(location || skill || source || remote || closing || eligibleOnly || minScore !== "0" || typeFilter) && (
               <button
                 className="inline-flex items-center gap-1 text-[12.5px] font-medium text-brand hover:underline"
                 onClick={() =>
@@ -185,6 +201,9 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
                     setSource("");
                     setRemote(false);
                     setClosing(false);
+                    setEligibleOnly(false);
+                    setMinScore("0");
+                    setTypeFilter("");
                   })
                 }
               >
@@ -237,7 +256,7 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
               <OpportunityCard key={item.id} item={item} onChanged={() => setRefreshKey((k) => k + 1)} />
             ))}
           </div>
-          {mode !== "recommended" && total > (data?.limit ?? 24) ? (
+          {total > (data?.limit ?? 24) ? (
             <div className="mt-6 flex items-center justify-center gap-3">
               <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
                 Previous
