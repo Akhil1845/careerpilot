@@ -106,7 +106,7 @@ const preferencesSchema = z.object({
     .optional(),
 });
 
-const nullable = (v: unknown) => (typeof v === "string" ? v.trim() || null : v ?? null);
+const nullable = (v: unknown) => (v === undefined ? undefined : typeof v === "string" ? v.trim() || null : v ?? null);
 
 export async function GET(_req: Request, ctx: { params: Promise<{ path: string[] }> }) {
   const user = await getSessionUser();

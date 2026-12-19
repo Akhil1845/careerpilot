@@ -131,6 +131,26 @@ async function main() {
   assert.ok(goodProfile.json?.profile?.projects?.[0]?.description.length > 800);
   assert.ok((goodProfile.json?.profile?.projects?.[0]?.technologies?.length ?? 0) >= 21);
 
+  // 4b. Partial project-only update (Edit -> Save project) keeps other profile fields intact
+  const editProj = await req(jar, "/api/students/profile", {
+    method: "PUT",
+    body: JSON.stringify({
+      projects: [
+        {
+          title: "CareerPilot Updated",
+          description: longDesc,
+          technologies: stack22,
+          link: "https://github.com/Akhil1845/careerpilot",
+          deploymentUrl: "https://careerpilot-rho-ten.vercel.app",
+        },
+      ],
+    }),
+  });
+  assert.equal(editProj.status, 200, `Project edit failed: ${editProj.status} ${editProj.text}`);
+  assert.equal(editProj.json?.profile?.projects?.[0]?.title, "CareerPilot Updated");
+  assert.equal(editProj.json?.profile?.college, "Test Engineering College");
+  assert.ok((editProj.json?.profile?.technicalSkills?.length ?? 0) >= 6);
+
   // 5. Opportunities & Recommendations tolerate NaN query bounds and return valid items
   const opps = await req(jar, "/api/opportunities?limit=abc&page=xyz");
   assert.equal(opps.status, 200, `Expected 200 on NaN pagination params, got ${opps.status}: ${opps.text}`);

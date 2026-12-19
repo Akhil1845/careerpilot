@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ExternalLink, Plus, Save, Trash2 } from "lucide-react";
+import { ExternalLink, Pencil, Plus, Save, Trash2, X } from "lucide-react";
 import { Badge, Button, Card, CardTitle, Field, Input, PageHeader, Select, Skeleton, Textarea, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/client";
 import { DOMAIN_LABELS } from "@/lib/domains";
@@ -61,10 +61,14 @@ export default function ProfilePage() {
   const [draft, setDraft] = useState<Profile | null>(null);
   const [fullNameDraft, setFullNameDraft] = useState<string | null>(null);
   const [rawText, setRawText] = useState<Record<string, string>>({});
+  const [savedProjectsSnapshot, setSavedProjectsSnapshot] = useState<Profile["projects"] | null>(null);
+  const [editingProjects, setEditingProjects] = useState<number[]>([]);
+  const [savingProject, setSavingProject] = useState<number | "remove" | null>(null);
   const [saving, setSaving] = useState(false);
 
   const form = draft ?? data?.profile ?? null;
   const fullName = fullNameDraft ?? data?.user.fullName ?? "";
+  const savedProjects = savedProjectsSnapshot ?? data?.profile.projects ?? [];
 
   if (loading && !form) return <div><PageHeader title="My Profile" subtitle="Loading profile…" /><Card><Skeleton lines={6} /></Card></div>;
   if (error) return <div><PageHeader title="My Profile" /><Card><p className="text-[13px] text-danger">{error.error}</p></Card></div>;
@@ -90,6 +94,11 @@ export default function ProfilePage() {
 
   async function save() {
     if (!form) return;
+    const incompleteProject = form.projects.find((p) => !p.title.trim() && (p.description.trim() || p.technologies.length > 0 || p.link?.trim() || p.deploymentUrl?.trim()));
+    if (incompleteProject) {
+      push("Please enter a project title (or click Cancel) before saving.", "error");
+      return;
+    }
     setSaving(true);
     try {
       const res = await api.put<{ profile: Profile; matchesUpdated?: number }>("/api/students/profile", {
@@ -119,6 +128,8 @@ export default function ProfilePage() {
         headline: form.headline ?? "",
       });
       setDraft(res.profile);
+      setSavedProjectsSnapshot(res.profile.projects);
+      setEditingProjects([]);
       setRawText({});
       push(
         `Profile saved — ${res.profile.completion}% complete${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`,
@@ -130,6 +141,63 @@ export default function ProfilePage() {
       push(err.details?.join(" · ") ?? err.message ?? "Could not save profile.", "error");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function persistProjectsList(nextProjects: Profile["projects"], loadingKey: number | "remove", successMessage: string) {
+    if (!form) return;
+    setSavingProject(loadingKey);
+    try {
+      const blankDrafts = typeof loadingKey === "number" ? nextProjects.filter((proj, idx) => idx !== loadingKey && !proj.title.trim()) : nextProjects.filter((proj) => !proj.title.trim());
+      const toPersist = nextProjects.filter((proj) => proj.title.trim().length > 0);
+      const res = await api.put<{ profile: Profile; matchesUpdated?: number }>("/api/students/profile", { projects: toPersist });
+      setSavedProjectsSnapshot(res.profile.projects);
+      setDraft((prev) => {
+        const base = prev ?? data?.profile;
+        return base ? { ...base, projects: [...res.profile.projects, ...blankDrafts], completion: res.profile.completion } : prev;
+      });
+      setEditingProjects(blankDrafts.map((_, k) => res.profile.projects.length + k));
+      clearProjectTechDrafts();
+      push(`${successMessage}${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}`, "success");
+      refetch();
+    } catch (e) {
+      const err = e as Error & { details?: string[] };
+      push(err.details?.join(" · ") ?? err.message ?? "Could not update projects.", "error");
+    } finally {
+      setSavingProject(null);
+    }
+  }
+
+  function validateProject(p: Profile["projects"][number]): string | null {
+    if (!p.title.trim()) return "Please enter a project title before saving.";
+    if (p.title.length > PROJECT_LIMITS.titleMaxChars) return `Title exceeds ${PROJECT_LIMITS.titleMaxChars} characters.`;
+    if (p.description.length > PROJECT_LIMITS.descriptionMaxChars) return `Description exceeds ${PROJECT_LIMITS.descriptionMaxChars} characters.`;
+    if (p.technologies.length > PROJECT_LIMITS.techMaxItems) return `Technologies exceed ${PROJECT_LIMITS.techMaxItems} items.`;
+    const longTech = p.technologies.find((t) => t.length > PROJECT_LIMITS.techItemMaxChars);
+    if (longTech) return `Technology "${longTech.slice(0, 24)}…" exceeds ${PROJECT_LIMITS.techItemMaxChars} characters.`;
+    return null;
+  }
+
+  function cancelProjectEdit(index: number) {
+    if (!form) return;
+    clearProjectTechDrafts();
+    if (index < savedProjects.length) {
+      set("projects", form.projects.map((x, j) => (j === index ? { ...savedProjects[index]! } : x)));
+      setEditingProjects((prev) => prev.filter((idx) => idx !== index));
+      return;
+    }
+    set("projects", form.projects.filter((_, j) => j !== index));
+    setEditingProjects((prev) => prev.filter((idx) => idx !== index).map((idx) => (idx > index ? idx - 1 : idx)));
+  }
+
+  async function removeProject(index: number) {
+    if (!form) return;
+    const nextProjects = form.projects.filter((_, j) => j !== index);
+    clearProjectTechDrafts();
+    set("projects", nextProjects);
+    setEditingProjects((prev) => prev.filter((idx) => idx !== index).map((idx) => (idx > index ? idx - 1 : idx)));
+    if (index < savedProjects.length) {
+      await persistProjectsList(nextProjects, "remove", "Project removed.");
     }
   }
 
@@ -267,10 +335,71 @@ export default function ProfilePage() {
         </Card>
 
         <Card className="lg:col-span-2">
-          <CardTitle title="Projects" subtitle="Concrete evidence strengthens both matching and application drafts." action={<Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("projects", [...form.projects, { title: "", description: "", technologies: [], link: "", deploymentUrl: "" }])}>Add project</Button>} />
+          <CardTitle
+            title="Projects"
+            subtitle="Concrete evidence strengthens both matching and application drafts."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Plus size={14} />}
+                onClick={() => {
+                  const nextIdx = form.projects.length;
+                  set("projects", [...form.projects, { title: "", description: "", technologies: [], link: "", deploymentUrl: "" }]);
+                  setEditingProjects((prev) => (prev.includes(nextIdx) ? prev : [...prev, nextIdx]));
+                }}
+              >
+                Add project
+              </Button>
+            }
+          />
           {form.projects.length === 0 ? <p className="text-[13px] text-muted">No projects yet. Add at least two with the problem, your stack and the outcome.</p> : null}
           <div className="space-y-4">
             {form.projects.map((p, i) => {
+              const isEditing = editingProjects.includes(i) || i >= savedProjects.length || !p.title.trim();
+              if (!isEditing) {
+                const links = [
+                  { label: "GitHub / Repository", href: safeHttpUrl(p.link) },
+                  { label: "Deployment Link", href: safeHttpUrl(p.deploymentUrl) },
+                ].filter((item): item is { label: string; href: string } => Boolean(item.href));
+                return (
+                  <div key={i} className="rounded-xl border border-line bg-white p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <h4 className="text-sm font-semibold text-ink">{p.title}</h4>
+                        {p.description ? <p className="whitespace-pre-line text-[13px] leading-relaxed text-slate-600">{p.description}</p> : <p className="text-[12.5px] text-muted">No description added yet.</p>}
+                        {p.technologies.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {p.technologies.map((tech) => (
+                              <Badge key={tech} tone="brand">
+                                {tech}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
+                        {links.length > 0 ? (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {links.map((item) => (
+                              <a key={item.label} href={item.href} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface-2 px-2.5 py-1 text-[12px] font-medium text-brand hover:bg-indigo-50">
+                                {item.label} <ExternalLink size={12} />
+                              </a>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button variant="secondary" size="sm" icon={<Pencil size={13} />} onClick={() => setEditingProjects((prev) => (prev.includes(i) ? prev : [...prev, i]))}>
+                          Edit
+                        </Button>
+                        <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} loading={savingProject === "remove"} onClick={() => removeProject(i)}>
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
               const updateProject = (patch: Partial<Profile["projects"][number]>) =>
                 set("projects", form.projects.map((x, j) => (j === i ? { ...x, ...patch } : x)));
               const techRaw = listValue(`proj-tech-${i}`, p.technologies);
@@ -286,15 +415,33 @@ export default function ProfilePage() {
                   ? `Too long: ${p.description.length} / ${PROJECT_LIMITS.descriptionMaxChars} characters (remove ${p.description.length - PROJECT_LIMITS.descriptionMaxChars})`
                   : undefined;
               return (
-                <div key={i} className="space-y-3 rounded-xl border border-line p-4">
+                <div key={i} className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/20 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-[220px] flex-1">
                       <Field label="Title" hint={`Character limit: ${p.title.length} / ${PROJECT_LIMITS.titleMaxChars} characters`} error={p.title.length > PROJECT_LIMITS.titleMaxChars ? `Too long: ${p.title.length} / ${PROJECT_LIMITS.titleMaxChars} characters` : undefined}>
                         <Input value={p.title} onChange={(e) => updateProject({ title: e.target.value })} placeholder="REST API with Spring Boot" />
                       </Field>
                     </div>
-                    <div className="pt-6">
-                      <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => { clearProjectTechDrafts(); set("projects", form.projects.filter((_, j) => j !== i)); }}>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-6">
+                      <Button
+                        size="sm"
+                        icon={<Save size={14} />}
+                        loading={savingProject === i}
+                        onClick={() => {
+                          const validationError = validateProject(p);
+                          if (validationError) {
+                            push(validationError, "error");
+                            return;
+                          }
+                          persistProjectsList(form.projects, i, "Project saved.");
+                        }}
+                      >
+                        Save project
+                      </Button>
+                      <Button variant="secondary" size="sm" icon={<X size={14} />} onClick={() => cancelProjectEdit(i)}>
+                        Cancel
+                      </Button>
+                      <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} loading={savingProject === "remove"} onClick={() => removeProject(i)}>
                         Remove
                       </Button>
                     </div>
