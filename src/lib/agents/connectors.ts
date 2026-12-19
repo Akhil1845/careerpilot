@@ -6,10 +6,10 @@ import "server-only";
  * Rules followed here:
  *  - Only documented, public, machine-readable endpoints.
  *  - No scraping of private/restricted content, no CAPTCHA or anti-bot bypass.
- *    (The Muse currently answers HTTP 403 with a Cloudflare challenge — we record
- *    that as "blocked" and do not attempt to circumvent it.)
- *  - Connectors that need credentials are declared "unconfigured" until the
- *    operator provides the documented env vars.
+ *    (The Muse requires MUSE_API_KEY; Cloudflare blocks unauthenticated
+ *    datacenter traffic and is never bypassed.)
+ *  - Keyed aggregators (JSearch, SerpApi Google Jobs, Adzuna, USAJOBS) stay
+ *    "unconfigured" until the operator provides documented API keys.
  */
 
 export type RawOpportunity = {
@@ -49,6 +49,50 @@ export type Connector = {
 };
 
 const UA = "CareerPilot/1.0 (student career platform; respects robots.txt and provider rate limits)";
+
+const DEFAULT_GREENHOUSE_TOKENS = ["stripe", "anthropic", "databricks", "cloudflare", "figma", "airbnb", "discord"];
+const DEFAULT_LEVER_TOKENS = ["palantir"];
+const DEFAULT_ASHBY_BOARDS = ["openai", "notion", "linear", "perplexity"];
+const DEFAULT_SMARTRECRUITERS_COMPANIES = ["BoschGroup"];
+const DEFAULT_ENTERPRISE_QUERIES = [
+  "Google software engineer intern",
+  "Microsoft software engineer intern",
+  "Accenture software developer",
+  "Copart software engineer",
+];
+
+const COMPANY_DISPLAY_NAMES: Record<string, string> = {
+  openai: "OpenAI",
+  BoschGroup: "Bosch Group",
+};
+
+const PRIORITY_ROLE_RE =
+  /\b(intern|internship|software|developer|engineer|data|ml|ai|cloud|devops|security|qa|full[- ]?stack|frontend|backend|sde|graduate|entry)\b/i;
+
+export function parseBoardList(envValue: string | undefined, defaults: string[]): string[] {
+  const raw = envValue?.trim();
+  if (!raw) return defaults;
+  if (raw.toLowerCase() === "none") return [];
+  return [...new Set(raw.split(",").map((t) => t.trim()).filter(Boolean))];
+}
+
+export function pickPrioritizedRows<T>(rows: T[], getTitle: (row: T) => string, getDate: (row: T) => Date | null, limit: number): T[] {
+  const scored = rows.map((row) => {
+    const title = getTitle(row);
+    const priority = /\bintern/i.test(title) ? 2 : PRIORITY_ROLE_RE.test(title) ? 1 : 0;
+    const ts = getDate(row)?.getTime() ?? 0;
+    return { row, priority, ts };
+  });
+  scored.sort((a, b) => b.priority - a.priority || b.ts - a.ts);
+  return scored.slice(0, limit).map((s) => s.row);
+}
+
+function formatCompanyName(token: string): string {
+  return (
+    COMPANY_DISPLAY_NAMES[token] ??
+    token.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+  );
+}
 
 export function stripHtml(input: string | null | undefined): string {
   if (!input) return "";
@@ -97,7 +141,6 @@ async function getJson(url: string, headers: Record<string, string> = {}, retrie
     } catch (e) {
       lastErr = e;
       const status = e instanceof HttpFetchError ? e.status : 0;
-      // do not retry client errors other than 429
       if (status >= 400 && status < 500 && status !== 429) break;
       if (attempt < retries) await new Promise((r) => setTimeout(r, 800));
     }
@@ -239,6 +282,341 @@ const remoteok: Connector = {
   },
 };
 
+/* ------------------------------ Greenhouse Public Boards ------------------------------ */
+
+const greenhouse: Connector = {
+  key: "greenhouse",
+  name: "Greenhouse Company Boards (Stripe, Anthropic, Databricks, Figma, Airbnb...)",
+  kind: "board",
+  homepage: "https://www.greenhouse.io/",
+  docsUrl: "https://developers.greenhouse.io/job-board.html",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Public Greenhouse Job Board JSON endpoints for famous tech companies (defaults include Stripe, Anthropic, Databricks, Cloudflare, Figma, Airbnb, Discord; override with GREENHOUSE_BOARD_TOKENS).",
+  maxPages: 1,
+  configured: () => parseBoardList(process.env.GREENHOUSE_BOARD_TOKENS, DEFAULT_GREENHOUSE_TOKENS).length > 0,
+  async fetchPage() {
+    const tokens = parseBoardList(process.env.GREENHOUSE_BOARD_TOKENS, DEFAULT_GREENHOUSE_TOKENS);
+    const items: RawOpportunity[] = [];
+    let fetched = 0;
+
+    const results = await Promise.allSettled(
+      tokens.map(async (token) => {
+        const json = (await getJson(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}/jobs?content=true`)) as { jobs?: unknown[] };
+        const rows = asArray(json.jobs) as Record<string, unknown>[];
+        const selected = pickPrioritizedRows(
+          rows,
+          (o) => str(o.title),
+          (o) => toDate(o.updated_at),
+          25,
+        );
+        return { token, total: rows.length, selected };
+      }),
+    );
+
+    for (const res of results) {
+      if (res.status !== "fulfilled") continue;
+      const { token, total, selected } = res.value;
+      fetched += total;
+      const company = formatCompanyName(token);
+      for (const o of selected) {
+        const loc = (o.location ?? {}) as Record<string, unknown>;
+        items.push({
+          sourceId: `${token}:${str(o.id)}`,
+          url: str(o.absolute_url),
+          title: str(o.title),
+          company,
+          description: stripHtml(str(o.content)),
+          location: str(loc.name) || null,
+          remote: /remote/i.test(str(loc.name)),
+          postedAt: toDate(o.updated_at),
+        });
+      }
+    }
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ Lever Public Boards ------------------------------ */
+
+const lever: Connector = {
+  key: "lever",
+  name: "Lever Company Boards (Palantir...)",
+  kind: "board",
+  homepage: "https://www.lever.co/",
+  docsUrl: "https://github.com/lever/postings-api",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Public Lever Postings JSON endpoints for tech companies (defaults include Palantir; override with LEVER_BOARD_TOKENS).",
+  maxPages: 1,
+  configured: () => parseBoardList(process.env.LEVER_BOARD_TOKENS, DEFAULT_LEVER_TOKENS).length > 0,
+  async fetchPage() {
+    const tokens = parseBoardList(process.env.LEVER_BOARD_TOKENS, DEFAULT_LEVER_TOKENS);
+    const items: RawOpportunity[] = [];
+    let fetched = 0;
+
+    const results = await Promise.allSettled(
+      tokens.map(async (token) => {
+        const json = await getJson(`https://api.lever.co/v0/postings/${encodeURIComponent(token)}?mode=json`);
+        const rows = asArray(json) as Record<string, unknown>[];
+        const selected = pickPrioritizedRows(
+          rows,
+          (o) => str(o.text),
+          (o) => toDate(o.createdAt),
+          35,
+        );
+        return { token, total: rows.length, selected };
+      }),
+    );
+
+    for (const res of results) {
+      if (res.status !== "fulfilled") continue;
+      const { token, total, selected } = res.value;
+      fetched += total;
+      const company = formatCompanyName(token);
+      for (const o of selected) {
+        const cats = (o.categories ?? {}) as Record<string, unknown>;
+        items.push({
+          sourceId: `${token}:${str(o.id)}`,
+          url: str(o.hostedUrl),
+          title: str(o.text),
+          company,
+          description: stripHtml(str(o.descriptionPlain) || str(o.description)),
+          location: str(cats.location) || null,
+          remote: /remote/i.test(str(cats.location)),
+          employmentType: str(cats.commitment) || null,
+          tags: [str(cats.team), str(cats.commitment)].filter(Boolean),
+          postedAt: toDate(o.createdAt),
+        });
+      }
+    }
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ Ashby Public Boards ------------------------------ */
+
+const ashby: Connector = {
+  key: "ashby",
+  name: "Ashby Company Boards (OpenAI, Notion, Linear, Perplexity)",
+  kind: "board",
+  homepage: "https://www.ashbyhq.com/",
+  docsUrl: "https://developers.ashbyhq.com/reference/job-postings-api",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Official Ashby public Job Postings JSON API (defaults include OpenAI, Notion, Linear, Perplexity; override with ASHBY_BOARD_TOKENS).",
+  maxPages: 1,
+  configured: () => parseBoardList(process.env.ASHBY_BOARD_TOKENS, DEFAULT_ASHBY_BOARDS).length > 0,
+  async fetchPage() {
+    const boards = parseBoardList(process.env.ASHBY_BOARD_TOKENS, DEFAULT_ASHBY_BOARDS);
+    const items: RawOpportunity[] = [];
+    let fetched = 0;
+
+    const results = await Promise.allSettled(
+      boards.map(async (board) => {
+        const json = (await getJson(`https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(board)}?includeCompensation=true`)) as { jobs?: unknown[] };
+        const rows = asArray(json.jobs) as Record<string, unknown>[];
+        const selected = pickPrioritizedRows(
+          rows,
+          (o) => str(o.title),
+          (o) => toDate(o.publishedAt),
+          30,
+        );
+        return { board, total: rows.length, selected };
+      }),
+    );
+
+    for (const res of results) {
+      if (res.status !== "fulfilled") continue;
+      const { board, total, selected } = res.value;
+      fetched += total;
+      const company = formatCompanyName(board);
+      for (const o of selected) {
+        const comp = (o.compensation ?? {}) as Record<string, unknown>;
+        const desc = str(o.descriptionPlain).trim() || stripHtml(str(o.descriptionHtml));
+        items.push({
+          sourceId: `${board}:${str(o.id)}`,
+          url: str(o.jobUrl) || str(o.applyUrl),
+          title: str(o.title),
+          company,
+          description: desc.slice(0, 12000),
+          location: str(o.location) || null,
+          remote: Boolean(o.isRemote) || /remote/i.test(str(o.workplaceType)),
+          employmentType: str(o.employmentType) || null,
+          salaryText: str(comp.compensationTierSummary) || null,
+          tags: [str(o.department), str(o.team)].filter(Boolean),
+          postedAt: toDate(o.publishedAt),
+        });
+      }
+    }
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ SmartRecruiters Public Postings ------------------------------ */
+
+const smartrecruiters: Connector = {
+  key: "smartrecruiters",
+  name: "SmartRecruiters Company Boards (Bosch Group...)",
+  kind: "board",
+  homepage: "https://www.smartrecruiters.com/",
+  docsUrl: "https://developers.smartrecruiters.com/",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Official SmartRecruiters public Posting API (defaults include BoschGroup; override with SMARTRECRUITERS_COMPANIES).",
+  maxPages: 1,
+  configured: () => parseBoardList(process.env.SMARTRECRUITERS_COMPANIES, DEFAULT_SMARTRECRUITERS_COMPANIES).length > 0,
+  async fetchPage() {
+    const companies = parseBoardList(process.env.SMARTRECRUITERS_COMPANIES, DEFAULT_SMARTRECRUITERS_COMPANIES);
+    const items: RawOpportunity[] = [];
+    let fetched = 0;
+
+    for (const companyId of companies) {
+      try {
+        const json = (await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(companyId)}/postings?limit=40`)) as { content?: unknown[] };
+        const rows = asArray(json.content) as Record<string, unknown>[];
+        fetched += rows.length;
+        const selected = pickPrioritizedRows(rows, (o) => str(o.name), (o) => toDate(o.releasedDate), 15);
+        const details = await Promise.allSettled(
+          selected.map((o) =>
+            getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(companyId)}/postings/${encodeURIComponent(str(o.id))}`).then((detail) => ({
+              summary: o,
+              detail: detail as Record<string, unknown>,
+            })),
+          ),
+        );
+        for (const res of details) {
+          if (res.status !== "fulfilled") continue;
+          const { summary, detail } = res.value;
+          const comp = (detail.company ?? summary.company ?? {}) as Record<string, unknown>;
+          const loc = (detail.location ?? summary.location ?? {}) as Record<string, unknown>;
+          const emp = (detail.typeOfEmployment ?? summary.typeOfEmployment ?? {}) as Record<string, unknown>;
+          const fn = (detail.function ?? summary.function ?? {}) as Record<string, unknown>;
+          const jobAd = (detail.jobAd ?? {}) as Record<string, unknown>;
+          const sections = (jobAd.sections ?? {}) as Record<string, Record<string, unknown>>;
+          const htmlDesc = [sections.jobDescription?.text, sections.qualifications?.text].filter(Boolean).join("\n");
+          const url = str(detail.postingUrl) || `https://jobs.smartrecruiters.com/${encodeURIComponent(companyId)}/${encodeURIComponent(str(summary.id))}`;
+          items.push({
+            sourceId: `${companyId}:${str(summary.id)}`,
+            url,
+            title: str(detail.name) || str(summary.name),
+            company: str(comp.name) || formatCompanyName(companyId),
+            description: stripHtml(htmlDesc) || str(fn.label),
+            location: str(loc.fullLocation) || [str(loc.city), str(loc.region), str(loc.country)].filter(Boolean).join(", ") || null,
+            remote: Boolean(loc.remote),
+            employmentType: str(emp.label) || null,
+            tags: [str(fn.label)].filter(Boolean),
+            postedAt: toDate(detail.releasedDate ?? summary.releasedDate),
+          });
+        }
+      } catch {
+        // skip unavailable company board without aborting remaining boards
+      }
+    }
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ JSearch (Google Jobs via RapidAPI) ------------------------------ */
+
+const jsearch: Connector = {
+  key: "jsearch",
+  name: "JSearch — Google, Microsoft, Accenture, Copart Index",
+  kind: "api",
+  homepage: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch",
+  docsUrl: "https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch",
+  authRequirement: "api_key",
+  requiredEnv: ["JSEARCH_RAPIDAPI_KEY"],
+  permittedUseNote: "Queries Google-for-Jobs aggregated postings across Google, Microsoft, Accenture, Copart and other employers via RapidAPI (requires JSEARCH_RAPIDAPI_KEY).",
+  maxPages: 1,
+  configured: () => Boolean(process.env.JSEARCH_RAPIDAPI_KEY?.trim()),
+  async fetchPage() {
+    const key = process.env.JSEARCH_RAPIDAPI_KEY?.trim() ?? "";
+    const queries = parseBoardList(process.env.JSEARCH_QUERIES, DEFAULT_ENTERPRISE_QUERIES).slice(0, 5);
+    const items: RawOpportunity[] = [];
+    let fetched = 0;
+
+    for (const query of queries) {
+      const url = `https://jsearch.p.rapidapi.com/search?query=${encodeURIComponent(query)}&page=1&num_pages=1`;
+      const json = (await getJson(url, {
+        "x-rapidapi-key": key,
+        "x-rapidapi-host": "jsearch.p.rapidapi.com",
+      })) as { data?: unknown[] };
+      const rows = asArray(json.data);
+      fetched += rows.length;
+      for (const r of rows) {
+        const o = r as Record<string, unknown>;
+        const loc = [str(o.job_city), str(o.job_state), str(o.job_country)].filter(Boolean).join(", ");
+        items.push({
+          sourceId: str(o.job_id),
+          url: str(o.job_apply_link) || str(o.job_google_link),
+          title: str(o.job_title),
+          company: str(o.employer_name),
+          companyLogoUrl: str(o.employer_logo) || null,
+          description: stripHtml(str(o.job_description)),
+          location: loc || null,
+          remote: Boolean(o.job_is_remote),
+          employmentType: str(o.job_employment_type) || null,
+          tags: asArray(o.job_required_skills).map(str).filter(Boolean),
+          salaryMin: num(o.job_min_salary),
+          salaryMax: num(o.job_max_salary),
+          currency: str(o.job_salary_currency) || null,
+          postedAt: toDate(o.job_posted_at_datetime_utc),
+          deadline: toDate(o.job_offer_expiration_datetime_utc),
+        });
+      }
+    }
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ SerpApi Google Jobs ------------------------------ */
+
+const serpapiJobs: Connector = {
+  key: "serpapi_jobs",
+  name: "SerpApi Google Jobs (Google, Microsoft, Accenture, Copart)",
+  kind: "api",
+  homepage: "https://serpapi.com/google-jobs-api",
+  docsUrl: "https://serpapi.com/google-jobs-api",
+  authRequirement: "api_key",
+  requiredEnv: ["SERPAPI_API_KEY"],
+  permittedUseNote: "Official Google Jobs search results API covering Google, Microsoft, Accenture, Copart and major employers (requires SERPAPI_API_KEY).",
+  maxPages: 1,
+  configured: () => Boolean(process.env.SERPAPI_API_KEY?.trim()),
+  async fetchPage() {
+    const key = process.env.SERPAPI_API_KEY?.trim() ?? "";
+    const queries = parseBoardList(process.env.SERPAPI_QUERIES, DEFAULT_ENTERPRISE_QUERIES).slice(0, 5);
+    const items: RawOpportunity[] = [];
+    let fetched = 0;
+
+    for (const query of queries) {
+      const url = `https://serpapi.com/search.json?engine=google_jobs&q=${encodeURIComponent(query)}&api_key=${encodeURIComponent(key)}`;
+      const json = (await getJson(url)) as { jobs_results?: unknown[] };
+      const rows = asArray(json.jobs_results);
+      fetched += rows.length;
+      for (const r of rows) {
+        const o = r as Record<string, unknown>;
+        const applyOpts = asArray(o.apply_options) as Record<string, unknown>[];
+        const applyLink = str(applyOpts[0]?.link) || str(o.share_link);
+        const exts = (o.detected_extensions ?? {}) as Record<string, unknown>;
+        items.push({
+          sourceId: str(o.job_id),
+          url: applyLink,
+          title: str(o.title),
+          company: str(o.company_name),
+          companyLogoUrl: str(o.thumbnail) || null,
+          description: stripHtml(str(o.description)),
+          location: str(o.location) || null,
+          remote: Boolean(exts.work_from_home) || /remote/i.test(str(o.location)),
+          employmentType: str(exts.schedule_type) || null,
+          postedAt: toDate(exts.posted_at),
+        });
+      }
+    }
+    return { items, hasMore: false, fetched };
+  },
+};
+
 /* ------------------------------ The Muse ------------------------------ */
 
 const themuse: Connector = {
@@ -292,7 +670,7 @@ const adzuna: Connector = {
   docsUrl: "https://developer.adzuna.com/docs/search",
   authRequirement: "api_key",
   requiredEnv: ["ADZUNA_APP_ID", "ADZUNA_APP_KEY"],
-  permittedUseNote: "Official search API. Requires a free developer app id/key from developer.adzuna.com. Country defaults to 'in' and can be changed with ADZUNA_COUNTRY.",
+  permittedUseNote: "Official search API across major employers (free developer app id/key from developer.adzuna.com). Country defaults to 'in'.",
   maxPages: 2,
   configured: () => Boolean(process.env.ADZUNA_APP_ID && process.env.ADZUNA_APP_KEY),
   async fetchPage({ page }) {
@@ -301,7 +679,7 @@ const adzuna: Connector = {
       app_id: process.env.ADZUNA_APP_ID ?? "",
       app_key: process.env.ADZUNA_APP_KEY ?? "",
       results_per_page: "50",
-      what: "internship software",
+      what: process.env.ADZUNA_QUERY?.trim() || "software engineer intern",
       "content-type": "application/json",
     });
     const url = `https://api.adzuna.com/v1/api/jobs/${country}/search/${page}?${params.toString()}`;
@@ -372,86 +750,6 @@ const usajobs: Connector = {
   },
 };
 
-/* ------------------------------ Greenhouse / Lever boards ------------------------------ */
-
-const greenhouse: Connector = {
-  key: "greenhouse",
-  name: "Greenhouse Public Job Boards",
-  kind: "board",
-  homepage: "https://www.greenhouse.io/",
-  docsUrl: "https://developers.greenhouse.io/job-board.html",
-  authRequirement: "none",
-  requiredEnv: ["GREENHOUSE_BOARD_TOKENS"],
-  permittedUseNote: "Only the public board endpoints of companies the operator explicitly configures (comma-separated board tokens). Nothing is crawled outside those boards.",
-  maxPages: 1,
-  configured: () => Boolean(process.env.GREENHOUSE_BOARD_TOKENS?.trim()),
-  async fetchPage() {
-    const tokens = (process.env.GREENHOUSE_BOARD_TOKENS ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-    const items: RawOpportunity[] = [];
-    let fetched = 0;
-    for (const token of tokens) {
-      const json = (await getJson(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}/jobs?content=true`)) as { jobs?: unknown[] };
-      const rows = asArray(json.jobs);
-      fetched += rows.length;
-      for (const r of rows) {
-        const o = r as Record<string, unknown>;
-        const loc = (o.location ?? {}) as Record<string, unknown>;
-        items.push({
-          sourceId: `${token}:${str(o.id)}`,
-          url: str(o.absolute_url),
-          title: str(o.title),
-          company: token.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-          description: stripHtml(str(o.content)),
-          location: str(loc.name) || null,
-          remote: /remote/i.test(str(loc.name)),
-          postedAt: toDate(o.updated_at),
-        });
-      }
-    }
-    return { items, hasMore: false, fetched };
-  },
-};
-
-const lever: Connector = {
-  key: "lever",
-  name: "Lever Public Job Postings",
-  kind: "board",
-  homepage: "https://www.lever.co/",
-  docsUrl: "https://github.com/lever/postings-api",
-  authRequirement: "none",
-  requiredEnv: ["LEVER_BOARD_TOKENS"],
-  permittedUseNote: "Only public postings endpoints for the company tokens the operator configures. Nothing is crawled outside those boards.",
-  maxPages: 1,
-  configured: () => Boolean(process.env.LEVER_BOARD_TOKENS?.trim()),
-  async fetchPage() {
-    const tokens = (process.env.LEVER_BOARD_TOKENS ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-    const items: RawOpportunity[] = [];
-    let fetched = 0;
-    for (const token of tokens) {
-      const json = await getJson(`https://api.lever.co/v0/postings/${encodeURIComponent(token)}?mode=json`);
-      const rows = asArray(json);
-      fetched += rows.length;
-      for (const r of rows) {
-        const o = r as Record<string, unknown>;
-        const cats = (o.categories ?? {}) as Record<string, unknown>;
-        items.push({
-          sourceId: `${token}:${str(o.id)}`,
-          url: str(o.hostedUrl),
-          title: str(o.text),
-          company: token.replace(/[-_]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-          description: stripHtml(str(o.descriptionPlain) || str(o.description)),
-          location: str(cats.location) || null,
-          remote: /remote/i.test(str(cats.location)),
-          employmentType: str(cats.commitment) || null,
-          tags: [str(cats.team), str(cats.commitment)].filter(Boolean),
-          postedAt: toDate(o.createdAt),
-        });
-      }
-    }
-    return { items, hasMore: false, fetched };
-  },
-};
-
 /* ------------------------------ Generic RSS ------------------------------ */
 
 const rss: Connector = {
@@ -501,6 +799,20 @@ const rss: Connector = {
   },
 };
 
-export const CONNECTORS: Connector[] = [arbeitnow, remotive, remoteok, themuse, adzuna, usajobs, greenhouse, lever, rss];
+export const CONNECTORS: Connector[] = [
+  arbeitnow,
+  remotive,
+  remoteok,
+  greenhouse,
+  lever,
+  ashby,
+  smartrecruiters,
+  jsearch,
+  serpapiJobs,
+  adzuna,
+  usajobs,
+  themuse,
+  rss,
+];
 
 export const CONNECTOR_BY_KEY = new Map(CONNECTORS.map((c) => [c.key, c]));

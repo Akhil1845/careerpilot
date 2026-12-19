@@ -4,6 +4,7 @@ import { computeCompletion } from "../src/lib/profile.ts";
 import { computeMatch } from "../src/lib/agents/matching.ts";
 import { analyseListing } from "../src/lib/agents/verification.ts";
 import { isRelevant, normalizeOpportunity } from "../src/lib/agents/discovery.ts";
+import { parseBoardList, pickPrioritizedRows } from "../src/lib/agents/connectors.ts";
 import type { Opportunity, StudentProfile } from "../src/db/schema.ts";
 
 function makeProfile(overrides: Partial<StudentProfile> = {}): StudentProfile {
@@ -163,5 +164,20 @@ describe("discovery relevance filter", () => {
       tags: ["Sales"],
     });
     assert.equal(isRelevant(sales).keep, false);
+  });
+
+  it("prioritizes internship/engineering roles and parses board token overrides", () => {
+    assert.deepEqual(parseBoardList(undefined, ["stripe", "openai"]), ["stripe", "openai"]);
+    assert.deepEqual(parseBoardList("none", ["stripe"]), []);
+    assert.deepEqual(parseBoardList("stripe, figma, stripe", ["openai"]), ["stripe", "figma"]);
+
+    const rows = [
+      { title: "Account Executive", date: new Date("2026-12-01") },
+      { title: "Software Engineer Intern", date: new Date("2026-11-01") },
+      { title: "Backend Engineer", date: new Date("2026-12-10") },
+    ];
+    const picked = pickPrioritizedRows(rows, (r) => r.title, (r) => r.date, 2);
+    assert.equal(picked[0]?.title, "Software Engineer Intern");
+    assert.equal(picked[1]?.title, "Backend Engineer");
   });
 });

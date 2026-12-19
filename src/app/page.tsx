@@ -116,7 +116,7 @@ export default async function LandingPage() {
                   </div>
                   <ol className="space-y-3">
                     {[
-                      { icon: <Radar size={15} />, label: "Discovery agent", text: "Arbeitnow · Remotive · RemoteOK", tone: "bg-indigo-50 text-brand" },
+                      { icon: <Radar size={15} />, label: "Discovery agent", text: "Arbeitnow · Remotive · RemoteOK · Greenhouse · Ashby · Lever · SmartRecruiters", tone: "bg-indigo-50 text-brand" },
                       { icon: <BadgeCheck size={15} />, label: "Verification agent", text: "link probe · expiry · fraud patterns", tone: "bg-emerald-50 text-emerald-700" },
                       { icon: <Sparkles size={15} />, label: "Matching agent", text: "skills 40 · experience 25 · education 15 · keywords 20", tone: "bg-violet-50 text-violet-700" },
                       { icon: <FileText size={15} />, label: "Application assistant", text: "cover letter · email · resume suggestions", tone: "bg-amber-50 text-amber-700" },
