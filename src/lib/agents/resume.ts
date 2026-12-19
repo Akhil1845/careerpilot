@@ -77,7 +77,7 @@ function findSection(text: string, keys: string[]): string {
     if (isHeading && collected.length > 0) break;
     if (isHeading && collected.length === 0 && i > start + 1) break;
     collected.push(raw);
-    if (collected.length > 60) break;
+    if (collected.length > 200) break;
   }
   return collected.join("\n").trim();
 }
@@ -89,7 +89,7 @@ function bulletEntries(block: string): string[] {
     .filter((l) => l.length > 2);
 }
 
-const DEGREES = ["b.tech", "btech", "b.e", "be ", "bachelor", "b.sc", "bsc", "bca", "m.tech", "mtech", "master", "m.sc", "msc", "mca", "mba", "ph.d", "phd", "diploma", "intermediate", "12th", "10th"];
+const DEGREES = ["b.tech", "btech", "b.e.", "b.e", "bachelor", "b.sc", "bsc", "bca", "m.tech", "mtech", "m.e.", "master", "m.sc", "msc", "mca", "mba", "ph.d", "phd", "diploma", "intermediate", "12th", "10th"];
 const BRANCHES = ["computer science", "information technology", "cse", "it ", "ece", "electrical", "electronics", "mechanical", "civil", "artificial intelligence", "data science", "ai & ml", "ai and ml", "software engineering", "mathematics", "statistics"];
 
 function firstMatch(text: string, re: RegExp): string | null {
@@ -119,7 +119,10 @@ export function analyzeResumeDeterministic(text: string): ResumeAnalysis {
   }
 
   const eduBlock = findSection(text, HEADINGS.education!) || text;
-  const degree = DEGREES.map((d) => firstMatch(eduBlock.toLowerCase(), new RegExp(`\\b${d.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[^\\n,;]*`))).find(Boolean) ?? null;
+  const degree =
+    DEGREES.map((d) => firstMatch(eduBlock.toLowerCase(), new RegExp(`\\b${d.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[^\\n,;]*`))).find(Boolean) ??
+    firstMatch(eduBlock, /\b(?:B\.E\.|BE|M\.E\.|ME)\b[^\n,;]*/) ??
+    null;
   const branchRaw = BRANCHES.find((b) => eduBlock.toLowerCase().includes(b.trim()));
   const branch = branchRaw ? branchRaw.trim().replace(/\b\w/g, (c) => c.toUpperCase()) : null;
   const cgpaMatch = eduBlock.match(/(?:cgpa|gpa|percentage)\s*[:\-]?\s*(\d{1,2}(?:\.\d{1,2})?)/i);

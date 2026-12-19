@@ -2,7 +2,7 @@ import "server-only";
 
 export type ParsedResume = { text: string; kind: "pdf" | "docx"; pages?: number };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+export const MAX_RESUME_BYTES = 5 * 1024 * 1024;
 
 export class ResumeParseError extends Error {}
 
@@ -17,7 +17,7 @@ function sanitize(text: string): string {
 
 export async function parseResume(buffer: Buffer, mimeType: string, filename: string): Promise<ParsedResume> {
   if (buffer.byteLength === 0) throw new ResumeParseError("The uploaded file is empty.");
-  if (buffer.byteLength > MAX_BYTES) throw new ResumeParseError("File is larger than the 5 MB limit.");
+  if (buffer.byteLength > MAX_RESUME_BYTES) throw new ResumeParseError("File is larger than the 5 MB limit.");
 
   const lower = filename.toLowerCase();
   const isPdf = mimeType === "application/pdf" || lower.endsWith(".pdf");

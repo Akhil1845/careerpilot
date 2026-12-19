@@ -168,11 +168,14 @@ type Matcher = { skill: string; category: SkillCategory; regex: RegExp };
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const SINGLE_LETTER_SKILLS = new Set(["C", "R"]);
+
 const MATCHERS: Matcher[] = [];
 for (const s of SKILLS) {
   for (const alias of [s.name, ...s.aliases]) {
     const a = alias.trim();
     if (!a) continue;
+    if (a.length === 1 && SINGLE_LETTER_SKILLS.has(s.name)) continue;
     const short = a.length <= 3 && /^[a-z#+]+$/i.test(a);
     const flags = s.caseSensitive || short ? "g" : "gi";
     const regex = new RegExp(`(?<![A-Za-z0-9])${escape(a)}(?![A-Za-z0-9])`, flags);
@@ -180,15 +183,32 @@ for (const s of SKILLS) {
   }
 }
 
+function matchesSingleLetterSkill(sample: string, letter: "C" | "R"): boolean {
+  const re = new RegExp(`(?<![A-Za-z0-9&+-])${letter}(?![A-Za-z0-9&+#-])`, "g");
+  for (const match of sample.matchAll(re)) {
+    const idx = match.index ?? 0;
+    const before = sample.slice(Math.max(0, idx - 24), idx);
+    const after = sample.slice(idx + 1, idx + 25);
+    // Avoid person initials like "John C. Doe" or "A. R. Kumar"
+    if (/^\.[ \t]+[A-Z]/.test(after) && /(?:^|\s)(?:[A-Z]\.|[A-Z][a-z]{1,20})\s+$/.test(before)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /** Deterministic skill extraction from arbitrary text (resume, JD, description). */
 export function extractSkillsFromText(text: string): string[] {
   if (!text) return [];
   const found = new Set<string>();
-  const sample = text.slice(0, 60000);
+  const sample = text.slice(0, 120000);
   for (const m of MATCHERS) {
     m.regex.lastIndex = 0;
     if (m.regex.test(sample)) found.add(m.skill);
   }
+  if (matchesSingleLetterSkill(sample, "C")) found.add("C");
+  if (matchesSingleLetterSkill(sample, "R")) found.add("R");
   return [...found];
 }
 

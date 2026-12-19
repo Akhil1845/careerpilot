@@ -47,6 +47,41 @@ function graduationRangeFrom(opp: Opportunity): { min: number; max: number } | n
   return null;
 }
 
+type DegreeLevel = "bachelor" | "master" | "phd" | "diploma";
+
+function detectDegreeLevels(text: string): Set<DegreeLevel> {
+  const levels = new Set<DegreeLevel>();
+  const lower = text.toLowerCase();
+  if (/\b(?:b\.?tech|btech|b\.?e\.?|b\.?sc|bsc|b\.?com|bba|bca|bachelor'?s?|undergraduate|undergrad)\b/.test(lower)) {
+    levels.add("bachelor");
+  }
+  if (/\b(?:m\.?tech|mtech|m\.?e\.?|m\.?sc|msc|mca|mba|m\.?s\.?|master'?s?|postgraduate|postgrad)\b/.test(lower)) {
+    levels.add("master");
+  }
+  if (/\b(?:ph\.?d|doctorate|doctoral)\b/.test(lower)) {
+    levels.add("phd");
+  }
+  if (/\b(?:diploma|polytechnic|associate'?s?)\b/.test(lower)) {
+    levels.add("diploma");
+  }
+  return levels;
+}
+
+export function degreesCompatible(degreeText: string, profileDegree: string): boolean {
+  const lower = degreeText.toLowerCase();
+  if (/\b(?:any|all)\s+(?:degree|degrees|stream|streams|branch|branches|discipline|disciplines|graduate|graduates)\b|\b(?:pursuing|enrolled)\b/.test(lower)) {
+    return true;
+  }
+  const required = detectDegreeLevels(degreeText);
+  if (required.size === 0) return true;
+  const candidate = detectDegreeLevels(profileDegree);
+  for (const lvl of candidate) {
+    if (required.has(lvl)) return true;
+  }
+  const escaped = profileDegree.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return escaped.length >= 2 && new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "i").test(degreeText);
+}
+
 /**
  * Deterministic matching: weighted score in [0,100] plus a *separate*
  * hard-eligibility verdict. An LLM is never allowed to produce the score.
@@ -86,11 +121,11 @@ export function computeMatch(profile: StudentProfile, opp: Opportunity, weightsI
   const studentYears = Number(profile.yearsExperience ?? 0);
   let expRatio: number;
   if (opp.opportunityType === "internship") {
-    expRatio = requiredYears && requiredYears > studentYears + 1 ? 0.4 : 1;
-    if ((profile.projects?.length ?? 0) > 0) expRatio = Math.min(1, expRatio + 0.05);
+    expRatio = requiredYears && requiredYears > studentYears + 1 ? 0.4 : 0.85;
+    if ((profile.projects?.length ?? 0) > 0) expRatio = Math.min(1, expRatio + 0.15);
   } else if (requiredYears === null) {
-    expRatio = 0.7;
-    fitNotes.push("The listing does not state an experience requirement, so the experience component is estimated at 70%.");
+    expRatio = 0.55;
+    fitNotes.push("The listing does not state an experience requirement, so the experience component uses a neutral 55% baseline.");
   } else if (requiredYears <= studentYears) {
     expRatio = 1;
   } else if (requiredYears - studentYears <= 1) {
@@ -101,9 +136,14 @@ export function computeMatch(profile: StudentProfile, opp: Opportunity, weightsI
   const experienceScore = Math.min(1, expRatio) * weights.experience;
 
   /* ---------- 3. education ---------- */
-  let eduRatio = 1;
-  const degreeText = `${opp.degreeRequirement ?? ""} ${opp.eligibility ?? ""}`.toLowerCase();
+  const degreeText = `${opp.degreeRequirement ?? ""} ${opp.eligibility ?? ""}`.trim();
   const gradRange = graduationRangeFrom(opp);
+  const cgpaCut = cgpaRequiredFrom(opp);
+  const hasEduCriteria = Boolean(gradRange || cgpaCut || degreeText.length > 0);
+  let eduRatio = hasEduCriteria ? 1 : 0.55;
+  if (!hasEduCriteria) {
+    fitNotes.push("The listing does not state specific degree, batch, or CGPA rules, so education uses a neutral 55% baseline.");
+  }
   if (gradRange && profile.graduationYear) {
     if (profile.graduationYear >= gradRange.min && profile.graduationYear <= gradRange.max) eduRatio = 1;
     else {
@@ -111,11 +151,12 @@ export function computeMatch(profile: StudentProfile, opp: Opportunity, weightsI
       fitNotes.push(`The listing targets the ${gradRange.min}${gradRange.max !== gradRange.min ? `–${gradRange.max}` : ""} batch; your graduation year is ${profile.graduationYear}.`);
     }
   }
-  if (degreeText && profile.degree && !degreeText.includes(profile.degree.toLowerCase().slice(0, 4))) {
-    const generic = /(any|all) (degree|stream|branch)|bachelor|b\.?tech|graduate/.test(degreeText);
-    if (!generic) eduRatio = Math.min(eduRatio, 0.7);
+  if (degreeText && !profile.degree) {
+    eduRatio = Math.min(eduRatio, 0.55);
+  } else if (degreeText && profile.degree && !degreesCompatible(degreeText, profile.degree)) {
+    eduRatio = Math.min(eduRatio, 0.5);
+    fitNotes.push(`The listing mentions ${opp.degreeRequirement ?? opp.eligibility}; your profile lists ${profile.degree}.`);
   }
-  const cgpaCut = cgpaRequiredFrom(opp);
   if (cgpaCut && profile.cgpa && profile.cgpa < cgpaCut) {
     eduRatio = Math.min(eduRatio, 0.3);
     fitNotes.push(`The listing asks for a CGPA of ${cgpaCut}; your profile shows ${profile.cgpa}.`);

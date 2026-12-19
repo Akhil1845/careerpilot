@@ -5,7 +5,7 @@ import { preferences, resumes, studentProfiles, users } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
 import { clientIp, fail, ok, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
 import { cleanStringList, computeCompletion, recomputeSkills } from "@/lib/profile";
-import { ResumeParseError, parseResume } from "@/lib/resume-parser";
+import { MAX_RESUME_BYTES, ResumeParseError, parseResume } from "@/lib/resume-parser";
 import { isSafeHttpUrl } from "@/lib/url";
 import { analyzeResume } from "@/lib/agents/resume";
 import { runDatabaseIntelAgent } from "@/lib/agents/dbintel";
@@ -243,6 +243,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
         if (!form) return fail("Could not read the uploaded form.", 400);
         const file = form.get("file");
         if (!(file instanceof File)) return fail("Attach a PDF or DOCX file in the 'file' field.", 400);
+        if (file.size === 0) return fail("The uploaded file is empty.", 422);
+        if (file.size > MAX_RESUME_BYTES) return fail("File is larger than the 5 MB limit.", 422);
         filename = (file.name || "resume").slice(0, 180);
         mimeType = file.type || "application/octet-stream";
         buffer = Buffer.from(await file.arrayBuffer());
