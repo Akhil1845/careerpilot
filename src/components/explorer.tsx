@@ -1,13 +1,26 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Filter, Radar, RefreshCw, Search, X } from "lucide-react";
+import { ArrowUpRight, Filter, Radar, RefreshCw, Search, X } from "lucide-react";
 import { Badge, Button, Card, EmptyState, ErrorState, Input, PageHeader, Select, Skeleton, useToast } from "@/components/ui";
 import { OpportunityCard, type OpportunityCardItem } from "@/components/opportunity-card";
 import { api, fmtRelative, useApi } from "@/lib/client";
+import { safeHttpUrl } from "@/lib/url";
 
 type ListResponse = { items: OpportunityCardItem[]; total: number; page: number; limit: number; lastSourceSuccessAt: string | null };
-type SourcesResponse = { sources: { key: string; name: string; status: string; statusDetail: string | null; lastSuccessAt: string | null; acceptedTotal: number; authRequirement: string; requiredEnv: string[] }[] };
+type SourcesResponse = {
+  sources: {
+    key: string;
+    name: string;
+    homepage?: string | null;
+    status: string;
+    statusDetail: string | null;
+    lastSuccessAt: string | null;
+    acceptedTotal: number;
+    authRequirement: string;
+    requiredEnv: string[];
+  }[];
+};
 
 const SOURCE_TONE: Record<string, "success" | "warning" | "danger" | "neutral" | "brand"> = {
   ok: "success",
@@ -34,17 +47,31 @@ export function SourceStrip() {
         </Button>
       </div>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {sources.map((s) => (
-          <div key={s.key} className="rounded-xl border border-line bg-surface-2/70 px-3 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-[13px] font-medium text-ink">{s.name}</span>
-              <Badge tone={SOURCE_TONE[s.status] ?? "neutral"}>{s.status}</Badge>
+        {sources.map((s) => {
+          const safeHomepage = safeHttpUrl(s.homepage);
+          const attribution = s.key === "devglobaljobs" ? "Powered by Dev Global Jobs" : "Source site";
+          return (
+            <div key={s.key} className="rounded-xl border border-line bg-surface-2/70 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[13px] font-medium text-ink">{s.name}</span>
+                <Badge tone={SOURCE_TONE[s.status] ?? "neutral"}>{s.status}</Badge>
+              </div>
+              <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-muted">
+                {s.status === "ok" ? `${s.acceptedTotal} listings accepted · last success ${fmtRelative(s.lastSuccessAt)}` : (s.statusDetail ?? `Required env: ${s.requiredEnv.join(", ") || "none"}`)}
+              </p>
+              {safeHomepage && (
+                <a
+                  href={safeHomepage}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-brand hover:underline"
+                >
+                  {attribution} <ArrowUpRight size={11} />
+                </a>
+              )}
             </div>
-            <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-muted">
-              {s.status === "ok" ? `${s.acceptedTotal} listings accepted · last success ${fmtRelative(s.lastSuccessAt)}` : (s.statusDetail ?? `Required env: ${s.requiredEnv.join(", ") || "none"}`)}
-            </p>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </Card>
   );
