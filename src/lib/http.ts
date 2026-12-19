@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { ZodError, type ZodType } from "zod";
+export { parseBoundedInt } from "@/lib/url";
 
 export function ok<T>(data: T, status = 200) {
   return NextResponse.json(data as object, { status, headers: { "Cache-Control": "no-store" } });
@@ -35,15 +36,6 @@ export async function parseJson<T>(
     }
     return { error: fail("Invalid request body.", 400) };
   }
-}
-
-export function parseBoundedInt(raw: string | null | undefined, fallback: number, min: number, max: number): number {
-  if (raw === null || raw === undefined) return fallback;
-  const trimmed = raw.trim();
-  if (!trimmed) return fallback;
-  const n = Number(trimmed);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
 export function clientIp(req: Request): string {

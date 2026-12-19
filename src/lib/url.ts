@@ -39,3 +39,13 @@ export function safeInternalPath(next: unknown, fallback = "/dashboard"): string
   }
   return trimmed;
 }
+
+/** Parses bounded integers from query strings cleanly, returning fallback for empty or NaN inputs. */
+export function parseBoundedInt(raw: string | null | undefined, fallback: number, min: number, max: number): number {
+  if (raw === null || raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}

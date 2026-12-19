@@ -121,8 +121,8 @@ export function computeMatch(profile: StudentProfile, opp: Opportunity, weightsI
   const studentYears = Number(profile.yearsExperience ?? 0);
   let expRatio: number;
   if (opp.opportunityType === "internship") {
-    expRatio = requiredYears && requiredYears > studentYears + 1 ? 0.4 : 0.85;
-    if ((profile.projects?.length ?? 0) > 0) expRatio = Math.min(1, expRatio + 0.15);
+    const projectBonus = (profile.projects?.length ?? 0) >= 2 ? 0.35 : (profile.projects?.length ?? 0) > 0 ? 0.2 : 0;
+    expRatio = requiredYears && requiredYears > studentYears + 1 ? 0.4 : 0.65 + projectBonus;
   } else if (requiredYears === null) {
     expRatio = 0.55;
     fitNotes.push("The listing does not state an experience requirement, so the experience component uses a neutral 55% baseline.");
@@ -180,6 +180,10 @@ export function computeMatch(profile: StudentProfile, opp: Opportunity, weightsI
   // some generic tokens overlap (e.g. "engineer", "junior").
   if (!domainPreferred && (profile.preferredDomains ?? []).length > 0 && opp.domain && opp.domain !== "other") {
     keywordRatio *= 0.25;
+  }
+  if (pool.length > 0 && matched.length === 0) {
+    keywordRatio = Math.min(keywordRatio, 0.35);
+    fitNotes.push("None of the technical skills listed for this role appear on your profile yet.");
   }
   const keywordScore = keywordRatio * weights.keywords;
 
