@@ -9,6 +9,7 @@ import { MAX_RESUME_BYTES, ResumeParseError, parseResume } from "@/lib/resume-pa
 import { isSafeHttpUrl } from "@/lib/url";
 import { analyzeResume } from "@/lib/agents/resume";
 import { runDatabaseIntelAgent } from "@/lib/agents/dbintel";
+import { runMatchingAgent } from "@/lib/agents/matching";
 import { normalizeWeights } from "@/lib/weights";
 
 export const dynamic = "force-dynamic";
@@ -138,7 +139,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path: string[]
         .from(resumes)
         .where(eq(resumes.userId, user.id))
         .orderBy(desc(resumes.createdAt))
-        .limit(10);
+        .limit(15);
       const active = await db.select().from(resumes).where(and(eq(resumes.userId, user.id), eq(resumes.isActive, true))).orderBy(desc(resumes.createdAt)).limit(1);
       return ok({ active: active[0] ?? null, history });
     }
@@ -204,7 +205,13 @@ export async function PUT(req: Request, ctx: { params: Promise<{ path: string[] 
         return { profile: nextProfile, completion: nextCompletion };
       });
       await logAudit({ userId: user.id, action: "profile.update", target: `user:${user.id}`, ip: clientIp(req) });
-      return ok({ profile: { ...profile, completion } });
+      let matchesUpdated = 0;
+      try {
+        matchesUpdated = await runMatchingAgent(user.id, { triggeredBy: "profile_update" });
+      } catch (e) {
+        console.error("[careerpilot:profile_match]", e instanceof Error ? e.message : e);
+      }
+      return ok({ profile: { ...profile, completion }, matchesUpdated });
     }
 
     if (route === "preferences") {
@@ -218,7 +225,15 @@ export async function PUT(req: Request, ctx: { params: Promise<{ path: string[] 
       }
       if (input.matchWeights) patch.matchWeights = normalizeWeights(input.matchWeights);
       const updated = await db.update(preferences).set(patch).where(eq(preferences.userId, user.id)).returning();
-      return ok({ preferences: updated[0] });
+      let matchesUpdated = 0;
+      if (input.matchWeights) {
+        try {
+          matchesUpdated = await runMatchingAgent(user.id, { triggeredBy: "preferences_update" });
+        } catch (e) {
+          console.error("[careerpilot:prefs_match]", e instanceof Error ? e.message : e);
+        }
+      }
+      return ok({ preferences: updated[0], matchesUpdated });
     }
 
     return fail("Unknown student endpoint.", 405);
@@ -260,6 +275,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
       }
 
       let text: string;
+      let ocrUsed = false;
       if (mimeType === "text/plain" || filename.toLowerCase().endsWith(".txt")) {
         text = buffer.toString("utf8").slice(0, 120_000);
         if (text.trim().length < 80) return fail("The pasted text is too short to analyse.", 422);
@@ -267,6 +283,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
         try {
           const parsedFile = await parseResume(buffer, mimeType, filename);
           text = parsedFile.text;
+          ocrUsed = Boolean(parsedFile.ocrUsed);
         } catch (e) {
           if (e instanceof ResumeParseError) return fail(e.message, 422);
           throw e;
@@ -274,6 +291,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
       }
 
       const analysis = await analyzeResume(text, { userId: user.id, triggeredBy: "user" });
+      if (ocrUsed) {
+        analysis.notes = [
+          ...analysis.notes,
+          "Recovered text from scanned PDF images using OCR. Review every extracted field before applying.",
+        ];
+      }
       const saved = await db.transaction(async (tx) => {
         await tx.update(resumes).set({ isActive: false }).where(and(eq(resumes.userId, user.id), eq(resumes.isActive, true)));
         const [inserted] = await tx
@@ -291,8 +314,27 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
           .returning();
         return inserted!;
       });
-      await logAudit({ userId: user.id, action: "resume.upload", target: `resume:${saved.id}`, ip, meta: { score: analysis.score } });
-      return ok({ resume: { id: saved.id, filename: saved.filename, score: saved.score, createdAt: saved.createdAt }, analysis }, 201);
+      await logAudit({ userId: user.id, action: "resume.upload", target: `resume:${saved.id}`, ip, meta: { score: analysis.score, ocrUsed } });
+      return ok({ resume: { id: saved.id, filename: saved.filename, score: saved.score, createdAt: saved.createdAt }, analysis, ocrUsed }, 201);
+    }
+
+    const pathParts = (await ctx.params).path ?? [];
+    if (pathParts.length === 3 && pathParts[0] === "resume" && pathParts[2] === "activate") {
+      const resumeId = Number(pathParts[1]);
+      if (!Number.isInteger(resumeId) || resumeId <= 0) return fail("Invalid resume id.", 400);
+      const target = (await db.select().from(resumes).where(and(eq(resumes.id, resumeId), eq(resumes.userId, user.id))).limit(1))[0];
+      if (!target) return fail("Resume not found.", 404);
+      const active = await db.transaction(async (tx) => {
+        await tx.update(resumes).set({ isActive: false }).where(and(eq(resumes.userId, user.id), eq(resumes.isActive, true)));
+        const [activated] = await tx
+          .update(resumes)
+          .set({ isActive: true })
+          .where(and(eq(resumes.id, resumeId), eq(resumes.userId, user.id)))
+          .returning();
+        return activated!;
+      });
+      await logAudit({ userId: user.id, action: "resume.activate", target: `resume:${resumeId}`, ip });
+      return ok({ active });
     }
 
     if (route === "resume/apply") {
@@ -363,11 +405,55 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
       const completion = computeCompletion(updated[0]!);
       await db.update(studentProfiles).set({ completion }).where(eq(studentProfiles.userId, user.id));
       await logAudit({ userId: user.id, action: "resume.apply_to_profile", target: `resume:${input.resumeId ?? "active"}`, ip });
-      return ok({ profile: { ...updated[0]!, completion } });
+      let matchesUpdated = 0;
+      try {
+        matchesUpdated = await runMatchingAgent(user.id, { triggeredBy: "resume_apply" });
+      } catch (e) {
+        console.error("[careerpilot:resume_apply_match]", e instanceof Error ? e.message : e);
+      }
+      return ok({ profile: { ...updated[0]!, completion }, matchesUpdated });
     }
 
     return fail("Unknown student endpoint.", 404);
   } catch (e) {
     return serverError(`students.POST ${route}`, e);
+  }
+}
+
+export async function DELETE(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
+  const user = await getSessionUser();
+  if (!user) return fail("Authentication required.", 401);
+  const pathParts = (await ctx.params).path ?? [];
+  try {
+    if (pathParts.length === 2 && pathParts[0] === "resume") {
+      const resumeId = Number(pathParts[1]);
+      if (!Number.isInteger(resumeId) || resumeId <= 0) return fail("Invalid resume id.", 400);
+      const deleted = await db.transaction(async (tx) => {
+        const rows = await tx
+          .delete(resumes)
+          .where(and(eq(resumes.id, resumeId), eq(resumes.userId, user.id)))
+          .returning();
+        const removed = rows[0];
+        if (!removed) return null;
+        if (removed.isActive) {
+          const newest = await tx
+            .select({ id: resumes.id })
+            .from(resumes)
+            .where(eq(resumes.userId, user.id))
+            .orderBy(desc(resumes.createdAt))
+            .limit(1);
+          if (newest[0]) {
+            await tx.update(resumes).set({ isActive: true }).where(eq(resumes.id, newest[0].id));
+          }
+        }
+        return removed;
+      });
+      if (!deleted) return fail("Resume not found.", 404);
+      await logAudit({ userId: user.id, action: "resume.delete", target: `resume:${resumeId}`, ip: clientIp(req) });
+      return ok({ ok: true, deletedId: resumeId });
+    }
+    return fail("Unknown student endpoint.", 404);
+  } catch (e) {
+    return serverError(`students.DELETE ${pathParts.join("/")}`, e);
   }
 }

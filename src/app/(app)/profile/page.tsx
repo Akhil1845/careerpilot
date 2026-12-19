@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Save, Trash2 } from "lucide-react";
+import { ExternalLink, Plus, Save, Trash2 } from "lucide-react";
 import { Badge, Button, Card, CardTitle, Field, Input, PageHeader, Select, Skeleton, Textarea, useToast } from "@/components/ui";
 import { api, useApi } from "@/lib/client";
 import { DOMAIN_LABELS } from "@/lib/domains";
+import { safeHttpUrl } from "@/lib/url";
 
 type Profile = {
   fullName?: string;
@@ -62,7 +63,7 @@ export default function ProfilePage() {
     if (!form) return;
     setSaving(true);
     try {
-      const res = await api.put<{ profile: Profile }>("/api/students/profile", {
+      const res = await api.put<{ profile: Profile; matchesUpdated?: number }>("/api/students/profile", {
         fullName,
         phone: form.phone ?? "",
         college: form.college ?? "",
@@ -89,7 +90,10 @@ export default function ProfilePage() {
         headline: form.headline ?? "",
       });
       setDraft(res.profile);
-      push(`Profile saved — ${res.profile.completion}% complete.`, "success");
+      push(
+        `Profile saved — ${res.profile.completion}% complete${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`,
+        "success",
+      );
       refetch();
     } catch (e) {
       const err = e as Error & { details?: string[] };
@@ -251,7 +255,14 @@ export default function ProfilePage() {
                     <Input value={p.description} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} placeholder="Built a CRUD service with JWT auth and integration tests." />
                   </Field>
                   <Field label="Link">
-                    <Input value={p.link ?? ""} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, link: e.target.value } : x)))} placeholder="https://github.com/…" />
+                    <div className="flex items-center gap-1.5">
+                      <Input value={p.link ?? ""} onChange={(e) => set("projects", form.projects.map((x, j) => (j === i ? { ...x, link: e.target.value } : x)))} placeholder="https://github.com/…" />
+                      {safeHttpUrl(p.link) ? (
+                        <a href={safeHttpUrl(p.link)!} target="_blank" rel="noopener noreferrer nofollow" className="shrink-0 rounded-lg border border-line p-2 text-brand hover:bg-indigo-50" aria-label="Open project link">
+                          <ExternalLink size={14} />
+                        </a>
+                      ) : null}
+                    </div>
                   </Field>
                   <div className="flex items-end">
                     <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => set("projects", form.projects.filter((_, j) => j !== i))}>
@@ -296,15 +307,23 @@ export default function ProfilePage() {
           <CardTitle title="Certifications & achievements" />
           <div className="space-y-3">
             {form.certifications.map((c, i) => (
-              <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+              <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
                 <Input value={c.name} onChange={(e) => set("certifications", form.certifications.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="Certificate name" aria-label="Certification name" />
                 <Input value={c.issuer ?? ""} onChange={(e) => set("certifications", form.certifications.map((x, j) => (j === i ? { ...x, issuer: e.target.value } : x)))} placeholder="Issuer" aria-label="Certification issuer" />
+                <div className="flex items-center gap-1.5">
+                  <Input value={c.url ?? ""} onChange={(e) => set("certifications", form.certifications.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)))} placeholder="https://credential-url…" aria-label="Certification URL" />
+                  {safeHttpUrl(c.url) ? (
+                    <a href={safeHttpUrl(c.url)!} target="_blank" rel="noopener noreferrer nofollow" className="shrink-0 rounded-lg border border-line p-2 text-brand hover:bg-indigo-50" aria-label="Open certificate link">
+                      <ExternalLink size={14} />
+                    </a>
+                  ) : null}
+                </div>
                 <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => set("certifications", form.certifications.filter((_, j) => j !== i))}>
                   Remove
                 </Button>
               </div>
             ))}
-            <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("certifications", [...form.certifications, { name: "", issuer: "" }])}>
+            <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={() => set("certifications", [...form.certifications, { name: "", issuer: "", url: "" }])}>
               Add certification
             </Button>
             <Field label="Achievements" hint="One per line.">

@@ -276,3 +276,45 @@ export async function completeText(opts: { system: string; prompt: string; maxTo
     return { text: null, provider };
   }
 }
+
+/** Optional Vision OCR for scanned PDFs when GEMINI_API_KEY is configured. */
+export async function extractPdfTextWithVision(pdfBuffer: Buffer): Promise<string | null> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: "Transcribe every legible word from this resume PDF verbatim as plain text preserving section headings and line breaks. Output only the extracted text, never invent details.",
+                },
+                {
+                  inlineData: {
+                    mimeType: "application/pdf",
+                    data: pdfBuffer.toString("base64"),
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0, maxOutputTokens: 4000 },
+        }),
+        signal: AbortSignal.timeout(30_000),
+      },
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("\n").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}

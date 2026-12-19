@@ -1,9 +1,10 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { CheckCircle2, FileText, Sparkles, Upload } from "lucide-react";
+import { CheckCircle2, Download, FileText, Sparkles, Trash2, Upload } from "lucide-react";
 import { Badge, Button, Card, CardTitle, EmptyState, Field, PageHeader, ScoreRing, Skeleton, Textarea, useToast } from "@/components/ui";
 import { api, fmtDate, useApi } from "@/lib/client";
+import { resumeDocxBlob, triggerBlobDownload } from "@/lib/export-doc";
 
 type Analysis = {
   engine: string;
@@ -50,10 +51,13 @@ export default function ResumePage() {
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await api.upload<{ resume: { id: number }; analysis: Analysis }>("/api/students/resume", form);
+      const res = await api.upload<{ resume: { id: number }; analysis: Analysis; ocrUsed?: boolean }>("/api/students/resume", form);
       setAnalysis(res.analysis);
       setResumeId(res.resume.id);
-      push(`Resume analysed: ${res.analysis.score}/100 (ATS ${res.analysis.atsScore}/100).`, "success");
+      push(
+        `Resume analysed${res.ocrUsed ? " via OCR" : ""}: ${res.analysis.score}/100 (ATS ${res.analysis.atsScore}/100).`,
+        "success",
+      );
       refetch();
     } catch (e) {
       push(e instanceof Error ? e.message : "Upload failed.", "error");
@@ -86,7 +90,7 @@ export default function ResumePage() {
     if (!current) return;
     setBusy("apply");
     try {
-      await api.post("/api/students/resume/apply", {
+      const res = await api.post<{ matchesUpdated?: number }>("/api/students/resume/apply", {
         resumeId: currentId ?? undefined,
         ...(apply.skills ? { technicalSkills: current.skills.technical, softSkills: current.skills.soft } : {}),
         ...(apply.education ? { education: current.education } : {}),
@@ -95,9 +99,69 @@ export default function ResumePage() {
         ...(apply.experience ? { experience: current.experience.map((e) => ({ company: e.company || "Not stated", role: e.role, period: e.period })) } : {}),
         ...(apply.links ? { githubUrl: current.contact.github, linkedinUrl: current.contact.linkedin, leetcodeUrl: current.contact.leetcode } : {}),
       });
-      push("Selected resume data applied to your profile.", "success");
+      push(
+        `Selected resume data applied to your profile${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`,
+        "success",
+      );
     } catch (e) {
       push(e instanceof Error ? e.message : "Could not apply to profile.", "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function activateResume(id: number) {
+    setBusy(`activate-${id}`);
+    try {
+      const res = await api.post<{ active: { id: number; analysis: Analysis } }>(`/api/students/resume/${id}/activate`, {});
+      setAnalysis(res.active.analysis);
+      setResumeId(res.active.id);
+      push("Switched active resume and loaded its analysis.", "success");
+      refetch();
+    } catch (e) {
+      push(e instanceof Error ? e.message : "Could not switch active resume.", "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteResume(id: number) {
+    setBusy(`delete-${id}`);
+    try {
+      await api.del(`/api/students/resume/${id}`);
+      if (currentId === id) {
+        setAnalysis(null);
+        setResumeId(null);
+      }
+      push("Resume deleted.", "info");
+      refetch();
+    } catch (e) {
+      push(e instanceof Error ? e.message : "Could not delete resume.", "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function downloadDocx() {
+    if (!current) return;
+    setBusy("docx");
+    try {
+      const blob = await resumeDocxBlob({
+        filename: data?.active?.filename ?? "resume",
+        score: current.score,
+        atsScore: current.atsScore,
+        contact: current.contact,
+        skills: { technical: current.skills.technical, soft: current.skills.soft },
+        education: current.education,
+        experience: current.experience,
+        projects: current.projects,
+        certifications: current.certifications,
+        achievements: current.achievements,
+      });
+      triggerBlobDownload(blob, "careerpilot-resume-summary.docx");
+      push("Downloaded structured ATS resume (.docx).", "success");
+    } catch {
+      push("Could not build the .docx file.", "error");
     } finally {
       setBusy(null);
     }
@@ -110,7 +174,7 @@ export default function ResumePage() {
       <div className="grid gap-5 lg:grid-cols-[1fr_1.4fr]">
         <div className="space-y-5">
           <Card>
-            <CardTitle title="Upload resume" subtitle="PDF or DOCX. Scanned image PDFs cannot be parsed — export a text-based PDF." />
+            <CardTitle title="Upload resume" subtitle="PDF or DOCX (supports automatic OCR for scanned image PDFs)." />
             <input ref={fileRef} type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className="hidden" onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) void uploadFile(f);
@@ -139,14 +203,20 @@ export default function ResumePage() {
             ) : (
               <ul className="space-y-2">
                 {(data?.history ?? []).map((r) => (
-                  <li key={r.id} className="flex items-center justify-between gap-2 rounded-xl border border-line px-3 py-2 text-[12.5px]">
-                    <span className="truncate">
+                  <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2 text-[12.5px]">
+                    <span className="min-w-0 flex-1 truncate">
                       <FileText size={13} className="mr-1.5 inline text-slate-400" />
                       {r.filename}
                       <span className="ml-1.5 text-muted">· {fmtDate(r.createdAt)}</span>
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5">
                       <Badge tone={r.isActive ? "success" : "neutral"}>{r.score}/100</Badge>
+                      {!r.isActive ? (
+                        <Button size="sm" variant="ghost" loading={busy === `activate-${r.id}`} onClick={() => activateResume(r.id)}>
+                          Set active
+                        </Button>
+                      ) : null}
+                      <Button size="sm" variant="ghost" icon={<Trash2 size={13} />} aria-label={`Delete ${r.filename}`} loading={busy === `delete-${r.id}`} onClick={() => deleteResume(r.id)} />
                     </span>
                   </li>
                 ))}
@@ -176,9 +246,12 @@ export default function ResumePage() {
                       <p className="text-[12px] text-muted">parsability checklist</p>
                     </div>
                   </div>
-                  <div className="ml-auto text-right">
+                  <div className="ml-auto flex flex-col items-end gap-1.5 text-right">
                     <Badge tone={current.engine === "llm" ? "violet" : "brand"}>{current.engine === "llm" ? `LLM: ${current.provider}` : "deterministic engine"}</Badge>
-                    <p className="mt-1 text-[11.5px] text-muted">Analysed {fmtDate(current.analyzedAt, true)}</p>
+                    <p className="text-[11.5px] text-muted">Analysed {fmtDate(current.analyzedAt, true)}</p>
+                    <Button size="sm" variant="secondary" icon={<Download size={13} />} loading={busy === "docx"} onClick={downloadDocx}>
+                      Export .docx
+                    </Button>
                   </div>
                 </div>
                 <ul className="mt-4 space-y-1.5">

@@ -1,6 +1,9 @@
 import "server-only";
+import os from "node:os";
+import path from "node:path";
+import { extractPdfTextWithVision } from "@/lib/ai/provider";
 
-export type ParsedResume = { text: string; kind: "pdf" | "docx"; pages?: number };
+export type ParsedResume = { text: string; kind: "pdf" | "docx"; pages?: number; ocrUsed?: boolean };
 
 export const MAX_RESUME_BYTES = 5 * 1024 * 1024;
 
@@ -13,6 +16,47 @@ function sanitize(text: string): string {
     .replace(/\n{3,}/g, "\n\n")
     .slice(0, 120_000)
     .trim();
+}
+
+async function ocrPdfBuffer(buffer: Buffer, totalPages: number): Promise<string> {
+  const visionText = await extractPdfTextWithVision(buffer);
+  if (visionText && sanitize(visionText).length >= 40) return sanitize(visionText);
+
+  const { extractImages, getDocumentProxy } = await import("unpdf");
+  const pdf = await getDocumentProxy(new Uint8Array(buffer));
+  const pageCap = Math.min(Math.max(totalPages, 1), 3);
+  const pngChunks: Buffer[] = [];
+  for (let p = 1; p <= pageCap; p += 1) {
+    try {
+      const imgs = await extractImages(pdf, p, { format: "png" });
+      for (const img of imgs) {
+        if (img.width >= 180 && img.height >= 180 && img.data.byteLength > 0) {
+          pngChunks.push(Buffer.from(img.data));
+          if (pngChunks.length >= 4) break;
+        }
+      }
+    } catch {
+      /* continue to next page */
+    }
+    if (pngChunks.length >= 4) break;
+  }
+  if (pngChunks.length === 0) return "";
+
+  const { createWorker } = await import("tesseract.js");
+  const worker = await createWorker("eng", 1, {
+    cachePath: path.join(os.tmpdir(), "careerpilot-ocr"),
+    logger: () => undefined,
+  });
+  try {
+    const texts: string[] = [];
+    for (const chunk of pngChunks) {
+      const out = await worker.recognize(chunk);
+      if (out?.data?.text) texts.push(out.data.text);
+    }
+    return sanitize(texts.join("\n\n"));
+  } finally {
+    await worker.terminate().catch(() => undefined);
+  }
 }
 
 export async function parseResume(buffer: Buffer, mimeType: string, filename: string): Promise<ParsedResume> {
@@ -35,10 +79,20 @@ export async function parseResume(buffer: Buffer, mimeType: string, filename: st
     const result = await extractText(pdf, { mergePages: true });
     const text = Array.isArray(result.text) ? result.text.join("\n") : result.text;
     const clean = sanitize(text ?? "");
-    if (clean.length < 40) {
-      throw new ResumeParseError("No readable text could be extracted. If your resume is a scanned image, export it as a text-based PDF.");
+    if (clean.length >= 40) {
+      return { text: clean, kind: "pdf", pages: result.totalPages, ocrUsed: false };
     }
-    return { text: clean, kind: "pdf", pages: result.totalPages };
+    try {
+      const ocrClean = await ocrPdfBuffer(buffer, result.totalPages ?? 1);
+      if (ocrClean.length >= 40) {
+        return { text: ocrClean, kind: "pdf", pages: result.totalPages, ocrUsed: true };
+      }
+    } catch {
+      /* fall through to clean actionable error below */
+    }
+    throw new ResumeParseError(
+      "No readable text could be extracted, and automatic OCR could not recover text from this PDF. Please export a text-based PDF or paste your resume text.",
+    );
   }
 
   // DOCX is a ZIP container
