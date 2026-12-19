@@ -3,7 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, isNotNull, lte, ne, or, sql, type S
 import { db } from "@/db";
 import { applications, applicationEvents, opportunities, opportunityMatches, savedOpportunities, sources } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
-import { clientIp, fail, ok, parseBoundedInt, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
+import { checkRateLimit, clientIp, fail, ok, parseBoundedInt, parseJson, serverError, tooMany } from "@/lib/http";
 import { discoverOpportunities } from "@/lib/agents/discovery";
 import { verifyOpportunities } from "@/lib/agents/verification";
 import { getMatchFor, runMatchingAgent } from "@/lib/agents/matching";
@@ -245,7 +245,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
 
   try {
     if (path[0] === "discover") {
-      const limited = rateLimit(`discover:${user.id}`, 1, 4 * 60_000);
+      const limited = await checkRateLimit(`discover:${user.id}`, 1, 4 * 60_000);
       if (!limited.allowed && user.role !== "admin") return tooMany(limited.retryAfter);
       const discovery = await discoverOpportunities({ triggeredBy: `user:${user.id}`, userId: user.id });
       const verification = await verifyOpportunities({ limit: 12, checkLinks: true, triggeredBy: `user:${user.id}` });

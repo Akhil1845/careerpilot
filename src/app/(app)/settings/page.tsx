@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Bell, CheckCircle2, Database, KeyRound, Laptop, Mail, Save, ShieldCheck, Trash2 } from "lucide-react";
-import { Badge, Button, Card, CardTitle, ErrorState, Field, Input, PageHeader, PasswordInput, Skeleton, useToast } from "@/components/ui";
+import { Bell, CheckCircle2, Database, Download, KeyRound, Laptop, Mail, Save, ShieldCheck, Trash2, TriangleAlert } from "lucide-react";
+import { Badge, Button, Card, CardTitle, ErrorState, Field, Input, Modal, PageHeader, PasswordInput, Skeleton, useToast } from "@/components/ui";
 import { api, cx, fmtDate, fmtRelative, useApi } from "@/lib/client";
+import { triggerBlobDownload } from "@/lib/export-doc";
 
 type Prefs = {
   inAppNotifications: boolean;
@@ -41,6 +42,11 @@ export default function SettingsPage() {
   const [savingPw, setSavingPw] = useState(false);
   const [sendingVerify, setSendingVerify] = useState(false);
   const [revokingId, setRevokingId] = useState<number | null>(null);
+  const [savingExport, setSavingExport] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteEmail, setDeleteEmail] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const hasPassword = profileApi.data?.user.hasPassword !== false;
   const emailVerified = Boolean(profileApi.data?.user.emailVerified);
@@ -113,6 +119,37 @@ export default function SettingsPage() {
       push(e instanceof Error ? e.message : "Could not revoke session.", "error");
     } finally {
       setRevokingId(null);
+    }
+  }
+
+  async function exportMyData() {
+    setSavingExport(true);
+    try {
+      const data = await api.get<Record<string, unknown>>("/api/students/export");
+      triggerBlobDownload(new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" }), "careerpilot-data-export.json");
+      push("Downloaded your account data archive.", "success");
+    } catch (e) {
+      push(e instanceof Error ? e.message : "Could not export account data.", "error");
+    } finally {
+      setSavingExport(false);
+    }
+  }
+
+  async function deleteAccount() {
+    setDeletingAccount(true);
+    try {
+      await api.post("/api/auth/delete-account", {
+        confirmEmail: deleteEmail,
+        ...(hasPassword ? { password: deletePassword } : {}),
+      });
+      push("Your account and associated records have been deleted.", "info");
+      router.push("/register");
+      router.refresh();
+    } catch (e) {
+      const err = e as Error & { details?: string[] };
+      push(err.details?.join(" · ") ?? err.message ?? "Could not delete your account.", "error");
+    } finally {
+      setDeletingAccount(false);
     }
   }
 
@@ -333,7 +370,66 @@ export default function SettingsPage() {
             Administrators can review the latest automated audit findings (secrets, injection patterns, route authorisation, dependency advisories) on the <Link href="/admin" className="font-medium text-brand hover:underline">Admin Dashboard</Link>. Automated scans never modify configuration or code.
           </p>
         </Card>
+
+        <Card className="lg:col-span-2">
+          <CardTitle title="Data &amp; privacy" subtitle="Export a copy of all personal data stored in your account, or permanently delete your account." />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button variant="secondary" icon={<Download size={15} />} loading={savingExport} onClick={exportMyData}>
+              Export my data (JSON)
+            </Button>
+            <Button
+              variant="secondary"
+              className="border-red-200 text-red-700 hover:bg-red-50"
+              icon={<Trash2 size={15} />}
+              onClick={() => {
+                setDeleteEmail("");
+                setDeletePassword("");
+                setDeleteOpen(true);
+              }}
+            >
+              Delete my account
+            </Button>
+          </div>
+        </Card>
       </div>
+
+      <Modal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title="Permanently delete your account"
+        width="max-w-lg"
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setDeleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="bg-red-600 hover:bg-red-700"
+              loading={deletingAccount}
+              disabled={!deleteEmail.trim() || (hasPassword && !deletePassword)}
+              onClick={deleteAccount}
+            >
+              Delete account permanently
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-[12.5px] leading-relaxed text-red-900">
+            <TriangleAlert size={16} className="mt-0.5 shrink-0" />
+            <span>This immediately and permanently deletes your profile, uploaded resumes, saved bookmarks, tracked applications, notifications, and chat history.</span>
+          </div>
+          <Field label="Type your account email to confirm" required>
+            <Input value={deleteEmail} onChange={(e) => setDeleteEmail(e.target.value)} placeholder={profileApi.data?.user.email ?? "name@example.com"} />
+          </Field>
+          {hasPassword ? (
+            <Field label="Current password" required>
+              <PasswordInput value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} autoComplete="current-password" />
+            </Field>
+          ) : null}
+        </div>
+      </Modal>
 
       <div className="mt-6 flex justify-end">
         <Button loading={savingPrefs} onClick={savePrefs} icon={<Save size={16} />}>

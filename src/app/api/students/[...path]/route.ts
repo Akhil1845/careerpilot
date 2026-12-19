@@ -1,9 +1,10 @@
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { preferences, resumes, studentProfiles, users } from "@/db/schema";
+import { applications, notifications, opportunities, preferences, resumes, savedOpportunities, studentProfiles, users } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
-import { clientIp, fail, ok, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
+import { checkRateLimit, clientIp, fail, ok, parseJson, serverError, tooMany } from "@/lib/http";
 import { cleanStringList, computeCompletion, recomputeSkills } from "@/lib/profile";
 import { MAX_RESUME_BYTES, ResumeParseError, parseResume } from "@/lib/resume-parser";
 import { isSafeHttpUrl } from "@/lib/url";
@@ -147,6 +148,94 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path: string[]
       const report = await runDatabaseIntelAgent(user.id, "user");
       return ok({ report });
     }
+    if (route === "export") {
+      const [userRows, profileRows, prefRows, resumeRows, savedRows, appRows, notifRows] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            email: users.email,
+            fullName: users.fullName,
+            role: users.role,
+            hasPassword: users.hasPassword,
+            emailVerifiedAt: users.emailVerifiedAt,
+            createdAt: users.createdAt,
+            lastLoginAt: users.lastLoginAt,
+          })
+          .from(users)
+          .where(eq(users.id, user.id))
+          .limit(1),
+        db.select().from(studentProfiles).where(eq(studentProfiles.userId, user.id)).limit(1),
+        db.select().from(preferences).where(eq(preferences.userId, user.id)).limit(1),
+        db
+          .select({
+            id: resumes.id,
+            filename: resumes.filename,
+            mimeType: resumes.mimeType,
+            sizeBytes: resumes.sizeBytes,
+            extractedText: resumes.extractedText,
+            analysis: resumes.analysis,
+            score: resumes.score,
+            isActive: resumes.isActive,
+            createdAt: resumes.createdAt,
+          })
+          .from(resumes)
+          .where(eq(resumes.userId, user.id))
+          .orderBy(desc(resumes.createdAt)),
+        db
+          .select({
+            opportunityId: savedOpportunities.opportunityId,
+            savedAt: savedOpportunities.createdAt,
+            title: opportunities.title,
+            company: opportunities.company,
+            externalUrl: opportunities.externalUrl,
+          })
+          .from(savedOpportunities)
+          .innerJoin(opportunities, eq(opportunities.id, savedOpportunities.opportunityId))
+          .where(eq(savedOpportunities.userId, user.id)),
+        db
+          .select({
+            id: applications.id,
+            status: applications.status,
+            notes: applications.notes,
+            coverLetter: applications.coverLetter,
+            emailDraft: applications.emailDraft,
+            appliedAt: applications.appliedAt,
+            deadline: applications.deadline,
+            updatedAt: applications.updatedAt,
+            title: opportunities.title,
+            company: opportunities.company,
+            externalUrl: opportunities.externalUrl,
+          })
+          .from(applications)
+          .innerJoin(opportunities, eq(opportunities.id, applications.opportunityId))
+          .where(eq(applications.userId, user.id)),
+        db
+          .select({ id: notifications.id, type: notifications.type, title: notifications.title, body: notifications.body, link: notifications.link, createdAt: notifications.createdAt, readAt: notifications.readAt })
+          .from(notifications)
+          .where(eq(notifications.userId, user.id))
+          .orderBy(desc(notifications.createdAt))
+          .limit(100),
+      ]);
+      const exportPayload = {
+        exportedAt: new Date().toISOString(),
+        account: userRows[0] ?? null,
+        profile: profileRows[0] ?? null,
+        preferences: prefRows[0] ?? null,
+        resumes: resumeRows,
+        bookmarks: savedRows,
+        applications: appRows,
+        notifications: notifRows,
+      };
+      await logAudit({ userId: user.id, action: "student.data_export", target: `user:${user.id}` });
+      return new NextResponse(JSON.stringify(exportPayload, null, 2), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="careerpilot-data-export.json"',
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     return fail("Unknown student endpoint.", 404);
   } catch (e) {
     return serverError(`students.GET ${route}`, e);
@@ -250,7 +339,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
 
   try {
     if (route === "resume") {
-      const limited = rateLimit(`resume:${user.id}`, 12, 60 * 60_000);
+      const limited = await checkRateLimit(`resume:${user.id}`, 12, 60 * 60_000);
       if (!limited.allowed) return tooMany(limited.retryAfter);
       const contentType = req.headers.get("content-type") ?? "";
       let buffer: Buffer;

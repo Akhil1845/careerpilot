@@ -10,6 +10,7 @@ import {
   opportunities,
   opportunityMatches,
   passwordResetTokens,
+  rateLimits,
   resumes,
   savedOpportunities,
   securityFindings,
@@ -184,6 +185,7 @@ export async function cleanupExpiredData(): Promise<{
   await db.delete(sessions).where(lt(sessions.expiresAt, now));
   await db.delete(passwordResetTokens).where(lt(passwordResetTokens.expiresAt, cutoff));
   await db.delete(emailVerificationTokens).where(lt(emailVerificationTokens.expiresAt, cutoff));
+  await db.delete(rateLimits).where(lt(rateLimits.resetAt, now));
 
   const deactivated = await db
     .update(opportunities)

@@ -22,7 +22,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { emailConfigured, sendPasswordResetEmail, sendVerificationEmail } from "@/lib/email";
-import { clientIp, fail, ok, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
+import { checkRateLimit, clientIp, fail, ok, parseJson, serverError, tooMany } from "@/lib/http";
 import { googleConfigured, resolveAppOrigin } from "@/lib/oauth";
 import { sha256 } from "@/lib/password";
 import { aiStatus } from "@/lib/ai/provider";
@@ -76,7 +76,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   const ip = clientIp(req);
 
   if (action === "register") {
-    const limited = rateLimit(`register:${ip}`, 6, 10 * 60_000);
+    const limited = await checkRateLimit(`register:${ip}`, 6, 10 * 60_000);
     if (!limited.allowed) return tooMany(limited.retryAfter);
     const parsed = await parseJson(req, registerSchema);
     if (parsed.error) return parsed.error;
@@ -139,7 +139,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   }
 
   if (action === "login") {
-    const limited = rateLimit(`login:${ip}`, 12, 10 * 60_000);
+    const limited = await checkRateLimit(`login:${ip}`, 12, 10 * 60_000);
     if (!limited.allowed) return tooMany(limited.retryAfter);
     const parsed = await parseJson(req, loginSchema);
     if (parsed.error) return parsed.error;
@@ -168,7 +168,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   if (action === "change-password") {
     const user = await getSessionUser();
     if (!user) return fail("Authentication required.", 401);
-    const limited = rateLimit(`pwchange:${user.id}`, 5, 15 * 60_000);
+    const limited = await checkRateLimit(`pwchange:${user.id}`, 5, 15 * 60_000);
     if (!limited.allowed) return tooMany(limited.retryAfter);
     const parsed = await parseJson(
       req,
@@ -203,7 +203,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   }
 
   if (action === "forgot-password") {
-    const limited = rateLimit(`forgot:${ip}`, 6, 15 * 60_000);
+    const limited = await checkRateLimit(`forgot:${ip}`, 6, 15 * 60_000);
     if (!limited.allowed) return tooMany(limited.retryAfter);
     const parsed = await parseJson(req, forgotSchema);
     if (parsed.error) return parsed.error;
@@ -231,7 +231,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   }
 
   if (action === "reset-password") {
-    const limited = rateLimit(`reset:${ip}`, 8, 15 * 60_000);
+    const limited = await checkRateLimit(`reset:${ip}`, 8, 15 * 60_000);
     if (!limited.allowed) return tooMany(limited.retryAfter);
     const parsed = await parseJson(req, resetSchema);
     if (parsed.error) return parsed.error;
@@ -263,7 +263,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
   if (action === "send-verification") {
     const user = await getSessionUser();
     if (!user) return fail("Authentication required.", 401);
-    const limited = rateLimit(`verify_send:${user.id}`, 5, 15 * 60_000);
+    const limited = await checkRateLimit(`verify_send:${user.id}`, 5, 15 * 60_000);
     if (!limited.allowed) return tooMany(limited.retryAfter);
     try {
       if (user.emailVerified) return ok({ ok: true, alreadyVerified: true });
@@ -317,6 +317,38 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
       return ok({ ok: true });
     } catch (e) {
       return serverError("auth.logout", e);
+    }
+  }
+
+  if (action === "delete-account") {
+    const user = await getSessionUser();
+    if (!user) return fail("Authentication required.", 401);
+    const limited = await checkRateLimit(`delete:${user.id}`, 5, 15 * 60_000);
+    if (!limited.allowed) return tooMany(limited.retryAfter);
+    const parsed = await parseJson(
+      req,
+      z.object({
+        confirmEmail: z.string().trim().toLowerCase().email().max(300),
+        password: z.string().max(200).optional(),
+      }),
+    );
+    if (parsed.error) return parsed.error;
+    if (parsed.data.confirmEmail !== user.email.toLowerCase()) {
+      return fail("Confirmation email does not match your account email.", 400);
+    }
+    try {
+      const row = (await db.select().from(users).where(eq(users.id, user.id)).limit(1))[0];
+      if (!row) return fail("Account not found.", 404);
+      if (row.hasPassword) {
+        const okPw = parsed.data.password ? await verifyPassword(parsed.data.password, row.passwordHash) : false;
+        if (!okPw) return fail("Your password is incorrect.", 400);
+      }
+      await db.delete(users).where(eq(users.id, user.id));
+      await destroySession();
+      await logAudit({ userId: null, action: "auth.account_deleted", target: user.email, ip });
+      return ok({ ok: true, deleted: true });
+    } catch (e) {
+      return serverError("auth.delete_account", e);
     }
   }
 

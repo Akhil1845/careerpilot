@@ -3,7 +3,7 @@ import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { opportunities, opportunityMatches, resumes, studentProfiles } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
-import { fail, ok, parseBoundedInt, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
+import { checkRateLimit, fail, ok, parseBoundedInt, parseJson, serverError, tooMany } from "@/lib/http";
 import { aiStatus } from "@/lib/ai/provider";
 import { analyzeResume } from "@/lib/agents/resume";
 import { buildRoadmap, computeSkillGap, roleKeyFromTitle, runCareerGuidanceAgent } from "@/lib/agents/career";
@@ -74,7 +74,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
   const route = ((await ctx.params).path ?? []).join("/");
   try {
     if (route === "resume/analyze") {
-      const limited = rateLimit(`ai-analyze:${user.id}`, 20, 60 * 60_000);
+      const limited = await checkRateLimit(`ai-analyze:${user.id}`, 20, 60 * 60_000);
       if (!limited.allowed) return tooMany(limited.retryAfter);
       const parsed = await parseJson(req, z.object({ text: z.string().max(120_000).optional(), resumeId: z.number().int().positive().optional() }).partial());
       if (parsed.error) return parsed.error;
@@ -101,7 +101,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
     }
 
     if (route === "career/chat") {
-      const limited = rateLimit(`chat:${user.id}`, 30, 5 * 60_000);
+      const limited = await checkRateLimit(`chat:${user.id}`, 30, 5 * 60_000);
       if (!limited.allowed) return tooMany(limited.retryAfter);
       const parsed = await parseJson(req, z.object({ message: z.string().trim().min(2).max(1500) }));
       if (parsed.error) return parsed.error;

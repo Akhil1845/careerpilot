@@ -459,6 +459,12 @@ export const auditLogs = pgTable(
   (t) => [index("audit_logs_action_idx").on(t.action, t.createdAt)],
 );
 
+export const rateLimits = pgTable("rate_limits", {
+  key: varchar("key", { length: 180 }).primaryKey(),
+  count: integer("count").notNull().default(1),
+  resetAt: timestamp("reset_at", { withTimezone: true }).notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type StudentProfile = typeof studentProfiles.$inferSelect;
 export type Opportunity = typeof opportunities.$inferSelect;

@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
+import { sql } from "drizzle-orm";
 import { ZodError, type ZodType } from "zod";
+import { db } from "@/db";
+import { rateLimits } from "@/db/schema";
 export { parseBoundedInt } from "@/lib/url";
 
 export function ok<T>(data: T, status = 200) {
@@ -61,6 +64,32 @@ export function rateLimit(key: string, limit: number, windowMs: number): { allow
   b.count += 1;
   if (b.count > limit) return { allowed: false, retryAfter: Math.ceil((b.resetAt - now) / 1000) };
   return { allowed: true, retryAfter: 0 };
+}
+
+/** Persistent PostgreSQL-backed rate limiter for serverless runtimes, with in-memory fallback. */
+export async function checkRateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; retryAfter: number }> {
+  const safeKey = key.slice(0, 180);
+  const nextReset = new Date(Date.now() + windowMs).toISOString();
+  try {
+    const rows = await db
+      .insert(rateLimits)
+      .values({ key: safeKey, count: 1, resetAt: new Date(nextReset) })
+      .onConflictDoUpdate({
+        target: rateLimits.key,
+        set: {
+          count: sql`case when ${rateLimits.resetAt} <= now() then 1 else ${rateLimits.count} + 1 end`,
+          resetAt: sql`case when ${rateLimits.resetAt} <= now() then ${nextReset}::timestamptz else ${rateLimits.resetAt} end`,
+        },
+      })
+      .returning({ count: rateLimits.count, resetAt: rateLimits.resetAt });
+    const row = rows[0];
+    if (!row) return rateLimit(safeKey, limit, windowMs);
+    const allowed = row.count <= limit;
+    const retryAfter = allowed ? 0 : Math.max(1, Math.ceil((row.resetAt.getTime() - Date.now()) / 1000));
+    return { allowed, retryAfter };
+  } catch {
+    return rateLimit(safeKey, limit, windowMs);
+  }
 }
 
 export function tooMany(retryAfter: number) {
