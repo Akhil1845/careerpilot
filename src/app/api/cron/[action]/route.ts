@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { getSessionUser } from "@/lib/auth";
 import { fail, ok, serverError } from "@/lib/http";
 import { runCronTick, schedulerStatus } from "@/lib/scheduler";
@@ -5,12 +6,19 @@ import { automationState } from "@/lib/agents/orchestrator";
 
 export const dynamic = "force-dynamic";
 
+function secretMatches(provided: string | null | undefined, expected: string): boolean {
+  if (!provided) return false;
+  const a = createHash("sha256").update(provided).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
 async function authorized(req: Request): Promise<boolean> {
   const secret = process.env.CRON_SECRET?.trim();
   const header = req.headers.get("x-cron-secret");
   const authHeader = req.headers.get("authorization");
   const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
-  if (secret && (header === secret || bearer === secret)) return true;
+  if (secret && (secretMatches(header, secret) || secretMatches(bearer, secret))) return true;
   const user = await getSessionUser();
   return Boolean(user && user.role === "admin");
 }

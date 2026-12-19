@@ -144,6 +144,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
     const parsed = await parseJson(req, loginSchema);
     if (parsed.error) return parsed.error;
     const { email, password, rememberMe } = parsed.data;
+    const emailLimit = await checkRateLimit(`login:email:${sha256(email).slice(0, 24)}`, 10, 15 * 60_000);
+    if (!emailLimit.allowed) return tooMany(emailLimit.retryAfter);
     try {
       const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
       const user = rows[0];
@@ -208,6 +210,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
     const parsed = await parseJson(req, forgotSchema);
     if (parsed.error) return parsed.error;
     const { email } = parsed.data;
+    const emailLimit = await checkRateLimit(`forgot:email:${sha256(email).slice(0, 24)}`, 5, 15 * 60_000);
+    if (!emailLimit.allowed) return tooMany(emailLimit.retryAfter);
     try {
       const configured = emailConfigured();
       const rows = await db.select().from(users).where(and(eq(users.email, email), eq(users.isActive, true))).limit(1);

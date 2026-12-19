@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { ZodError, type ZodType } from "zod";
 import { db } from "@/db";
 import { rateLimits } from "@/db/schema";
@@ -41,10 +41,19 @@ export async function parseJson<T>(
   }
 }
 
+const IP_TOKEN_RE = /^[0-9a-fA-F:.]{3,45}$/;
+
 export function clientIp(req: Request): string {
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]!.trim();
-  return req.headers.get("x-real-ip") ?? "unknown";
+  const candidates = [
+    req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim(),
+    req.headers.get("cf-connecting-ip")?.trim(),
+    req.headers.get("x-real-ip")?.trim(),
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim(),
+  ];
+  for (const c of candidates) {
+    if (c && IP_TOKEN_RE.test(c)) return c;
+  }
+  return "unknown";
 }
 
 type Bucket = { count: number; resetAt: number };
@@ -94,4 +103,29 @@ export async function checkRateLimit(key: string, limit: number, windowMs: numbe
 
 export function tooMany(retryAfter: number) {
   return fail("Too many requests. Please slow down.", 429, { retryAfter });
+}
+
+/** Acquires a cross-worker PostgreSQL TTL lease lock using rate_limits. Fails open only if DB is unreachable. */
+export async function acquireLeaseLock(key: string, ttlMs: number): Promise<boolean> {
+  const safeKey = `lock:${key}`.slice(0, 180);
+  const nextReset = new Date(Date.now() + ttlMs);
+  try {
+    const rows = await db
+      .insert(rateLimits)
+      .values({ key: safeKey, count: 1, resetAt: nextReset })
+      .onConflictDoUpdate({
+        target: rateLimits.key,
+        set: { count: 1, resetAt: nextReset },
+        setWhere: sql`${rateLimits.resetAt} <= now()`,
+      })
+      .returning({ key: rateLimits.key });
+    return rows.length > 0;
+  } catch {
+    return true;
+  }
+}
+
+export async function releaseLeaseLock(key: string): Promise<void> {
+  const safeKey = `lock:${key}`.slice(0, 180);
+  await db.delete(rateLimits).where(eq(rateLimits.key, safeKey)).catch(() => undefined);
 }

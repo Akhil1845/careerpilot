@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { opportunities, type Opportunity } from "@/db/schema";
 import { withAgentRun } from "@/lib/agents/run";
+import { resolveAndAssertPublicUrl, safeExternalFetch } from "@/lib/ssrf";
 import { isSafeHttpUrl } from "@/lib/url";
 
 export type VerificationNote = { code: string; level: "info" | "warning" | "critical"; message: string };
@@ -48,17 +49,21 @@ export function analyseListing(opp: Pick<Opportunity, "title" | "company" | "des
   return notes;
 }
 
-/** Live link probe. Never bypasses restrictions: 401/403/405/429 are recorded as "restricted". */
+/** Live link probe with SSRF checks on initial URLs and redirects. Never bypasses provider restrictions. */
 export async function probeLink(url: string): Promise<{ status: string; detail: string }> {
-  if (!isSafeHttpUrl(url)) return { status: "invalid", detail: "Not an http(s) URL" };
+  const precheck = await resolveAndAssertPublicUrl(url);
+  if (!precheck.ok) return { status: "invalid", detail: precheck.reason };
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: { range: "bytes=0-0", "user-agent": "CareerPilot-LinkCheck/1.0 (+listing verification)" },
-      redirect: "follow",
-      signal: AbortSignal.timeout(5000),
-      cache: "no-store",
-    });
+    const res = await safeExternalFetch(
+      url,
+      {
+        method: "GET",
+        headers: { range: "bytes=0-0", "user-agent": "CareerPilot-LinkCheck/1.0 (+listing verification)" },
+        signal: AbortSignal.timeout(5000),
+        cache: "no-store",
+      },
+      3,
+    );
     // drain a tiny amount and discard; we never store third-party content here
     await res.body?.cancel().catch(() => undefined);
     if (res.status >= 200 && res.status < 300) return { status: "reachable", detail: `HTTP ${res.status}` };
@@ -66,7 +71,9 @@ export async function probeLink(url: string): Promise<{ status: string; detail: 
     if (res.status === 404 || res.status === 410) return { status: "not_found", detail: `HTTP ${res.status}` };
     return { status: "unreachable", detail: `HTTP ${res.status}` };
   } catch (e) {
-    return { status: "unreachable", detail: e instanceof Error ? e.message.slice(0, 120) : "request failed" };
+    const msg = e instanceof Error ? e.message.slice(0, 120) : "request failed";
+    if (/private or reserved|non-public URL|Too many redirects/i.test(msg)) return { status: "invalid", detail: msg };
+    return { status: "unreachable", detail: msg };
   }
 }
 
@@ -83,7 +90,9 @@ export async function verifyOne(opp: Opportunity, opts: { checkLink: boolean }):
     const probe = await probeLink(opp.externalUrl);
     linkStatus = probe.status;
     linkDetail = probe.detail;
-    if (probe.status === "not_found") {
+    if (probe.status === "invalid") {
+      notes.push({ code: "unsafe_application_url", level: "critical", message: `The application link failed safety validation (${probe.detail}).` });
+    } else if (probe.status === "not_found") {
       notes.push({ code: "link_not_found", level: "critical", message: `The application link returned ${probe.detail}. The posting may have been removed.` });
     } else if (probe.status === "unreachable") {
       notes.push({ code: "link_unreachable", level: "warning", message: `The application link could not be reached during verification (${probe.detail}).` });

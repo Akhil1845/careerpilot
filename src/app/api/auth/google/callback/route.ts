@@ -75,7 +75,7 @@ export async function GET(req: Request) {
     };
     const email = profile.email?.trim().toLowerCase();
     const sub = profile.sub?.trim();
-    if (!email || !sub || profile.email_verified === false) {
+    if (!email || !sub || profile.email_verified !== true) {
       return failRedirect("unverified_google_email");
     }
 

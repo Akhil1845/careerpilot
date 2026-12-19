@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isSafeHttpUrl, parseBoundedInt, safeHttpUrl, safeInternalPath } from "../src/lib/url.ts";
+import {
+  isPrivateIpAddress,
+  isSafeHttpUrl,
+  parseBoundedInt,
+  safeHttpUrl,
+  safeInternalPath,
+  safePublicHttpUrl,
+} from "../src/lib/url.ts";
+import { resolveAndAssertPublicUrl } from "../src/lib/ssrf.ts";
+import { probeLink } from "../src/lib/agents/verification.ts";
 import { MAX_RESUME_BYTES, ResumeParseError, parseResume } from "../src/lib/resume-parser.ts";
 
 describe("URL and internal-path sanitization", () => {
@@ -11,6 +20,34 @@ describe("URL and internal-path sanitization", () => {
     for (const bad of ["", "   ", "javascript:alert(1)", "JAVASCRIPT:void(0)", "data:text/html,<script>", "vbscript:msgbox(1)", "/relative/path", "https://bad url.com", null, undefined]) {
       assert.equal(safeHttpUrl(bad), null);
       assert.equal(isSafeHttpUrl(bad), false);
+    }
+  });
+
+  it("blocks private, loopback, metadata, and internal hosts against SSRF", async () => {
+    assert.equal(isPrivateIpAddress("127.0.0.1"), true);
+    assert.equal(isPrivateIpAddress("169.254.169.254"), true);
+    assert.equal(isPrivateIpAddress("10.0.0.5"), true);
+    assert.equal(isPrivateIpAddress("192.168.1.1"), true);
+    assert.equal(isPrivateIpAddress("172.16.0.1"), true);
+    assert.equal(isPrivateIpAddress("::1"), true);
+    assert.equal(isPrivateIpAddress("::ffff:127.0.0.1"), true);
+    assert.equal(isPrivateIpAddress("8.8.8.8"), false);
+
+    assert.equal(safePublicHttpUrl("https://careers.google.com/jobs"), "https://careers.google.com/jobs");
+    for (const unsafe of [
+      "http://localhost:3000/api/health",
+      "http://127.0.0.1:5432/",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://[::1]:3000/",
+      "http://[::ffff:127.0.0.1]/",
+      "http://metadata.google.internal/",
+      "http://postgres:5432/",
+    ]) {
+      assert.equal(safePublicHttpUrl(unsafe), null);
+      const checked = await resolveAndAssertPublicUrl(unsafe);
+      assert.equal(checked.ok, false);
+      const probed = await probeLink(unsafe);
+      assert.equal(probed.status, "invalid");
     }
   });
 

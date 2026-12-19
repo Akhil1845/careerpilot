@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { studentProfiles } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
-import { fail, ok, serverError } from "@/lib/http";
+import { checkRateLimit, fail, ok, serverError, tooMany } from "@/lib/http";
 import { githubAnalytics, githubUsernameFrom, leetcodeAnalytics, leetcodeUsernameFrom, upcomingContests } from "@/lib/integrations";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +13,13 @@ export async function GET(req: Request, ctx: { params: Promise<{ path: string[] 
   const route = ((await ctx.params).path ?? []).join("/");
   const url = new URL(req.url);
   const refresh = url.searchParams.get("refresh") === "1";
+
+  const overall = await checkRateLimit(`analytics:${user.id}`, 60, 10 * 60_000);
+  if (!overall.allowed) return tooMany(overall.retryAfter);
+  if (refresh) {
+    const refreshLimit = await checkRateLimit(`analytics-refresh:${user.id}`, 12, 10 * 60_000);
+    if (!refreshLimit.allowed) return tooMany(refreshLimit.retryAfter);
+  }
 
   try {
     if (route === "contests") {

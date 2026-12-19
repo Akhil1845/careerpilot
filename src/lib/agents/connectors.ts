@@ -1,4 +1,5 @@
 import "server-only";
+import { safeExternalFetch } from "@/lib/ssrf";
 
 /**
  * Source connectors for autonomous opportunity discovery.
@@ -1281,7 +1282,9 @@ const rss: Connector = {
     const items: RawOpportunity[] = [];
     let fetched = 0;
     for (const feed of feeds) {
-      const xml = await getText(feed);
+      const res = await safeExternalFetch(feed, { headers: { "user-agent": UA }, signal: AbortSignal.timeout(20_000), cache: "no-store" });
+      if (!res.ok) throw new HttpFetchError(res.status, `HTTP ${res.status} from RSS feed`);
+      const xml = await res.text();
       const blocks = xml.split(/<item[\s>]/i).slice(1);
       fetched += blocks.length;
       for (const block of blocks.slice(0, 60)) {
