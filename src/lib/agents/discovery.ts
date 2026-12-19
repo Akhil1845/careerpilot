@@ -317,66 +317,84 @@ export async function discoverOpportunities(opts: {
 
         let accepted = 0;
         const now = new Date();
-        for (const part of chunk(toWrite, 100)) {
-          if (part.length === 0) continue;
-          const res = await db
-            .insert(opportunities)
-            .values(
-              part.map((p) => ({
-                ...p,
-                verificationStatus: "discovered",
-                verificationScore: 0,
-                isActive: true,
-                firstSeenAt: now,
-                lastSeenAt: now,
-              })),
-            )
-            .onConflictDoUpdate({
-              target: [opportunities.sourceKey, opportunities.sourceId],
-              set: {
-                title: sql`excluded.title`,
-                company: sql`excluded.company`,
-                description: sql`excluded.description`,
-                externalUrl: sql`excluded.external_url`,
-                location: sql`excluded.location`,
-                remoteType: sql`excluded.remote_type`,
-                salaryText: sql`excluded.salary_text`,
-                salaryMin: sql`excluded.salary_min`,
-                salaryMax: sql`excluded.salary_max`,
-                postedAt: sql`excluded.posted_at`,
-                deadline: sql`excluded.deadline`,
-                requiredSkills: sql`excluded.required_skills`,
-                preferredSkills: sql`excluded.preferred_skills`,
-                tags: sql`excluded.tags`,
-                lastSeenAt: now,
-                isActive: true,
-                verificationStatus: sql`case when ${opportunities.verificationStatus} in ('expired','rejected') then 'discovered' else ${opportunities.verificationStatus} end`,
-              },
-            })
-            .returning({ id: opportunities.id });
-          accepted += res.length;
-        }
-
         const durationMs = Date.now() - t0;
         const status: SourceRunResult["status"] = pageError ? "partial" : "ok";
-        await db
-          .update(sources)
-          .set({
-            status,
-            statusDetail: pageError ? `Page fetch failed after ${pages} page(s): ${pageError}` : null,
-            lastRunAt: new Date(),
-            lastSuccessAt: new Date(),
-            lastError: pageError,
-            fetchedTotal: sql`${sources.fetchedTotal} + ${raws.length}`,
-            acceptedTotal: sql`${sources.acceptedTotal} + ${accepted}`,
-            rejectedTotal: sql`${sources.rejectedTotal} + ${rejected}`,
-            duplicateTotal: sql`${sources.duplicateTotal} + ${duplicates}`,
-            consecutiveFailures: pageError ? sql`${sources.consecutiveFailures} + 1` : 0,
-            avgDurationMs: durationMs,
-          })
-          .where(eq(sources.key, src.key));
+        try {
+          await db.transaction(async (tx) => {
+            for (const part of chunk(toWrite, 100)) {
+              if (part.length === 0) continue;
+              const res = await tx
+                .insert(opportunities)
+                .values(
+                  part.map((p) => ({
+                    ...p,
+                    verificationStatus: "discovered",
+                    verificationScore: 0,
+                    isActive: true,
+                    firstSeenAt: now,
+                    lastSeenAt: now,
+                  })),
+                )
+                .onConflictDoUpdate({
+                  target: [opportunities.sourceKey, opportunities.sourceId],
+                  set: {
+                    title: sql`excluded.title`,
+                    company: sql`excluded.company`,
+                    description: sql`excluded.description`,
+                    externalUrl: sql`excluded.external_url`,
+                    location: sql`excluded.location`,
+                    remoteType: sql`excluded.remote_type`,
+                    salaryText: sql`excluded.salary_text`,
+                    salaryMin: sql`excluded.salary_min`,
+                    salaryMax: sql`excluded.salary_max`,
+                    postedAt: sql`excluded.posted_at`,
+                    deadline: sql`excluded.deadline`,
+                    requiredSkills: sql`excluded.required_skills`,
+                    preferredSkills: sql`excluded.preferred_skills`,
+                    tags: sql`excluded.tags`,
+                    lastSeenAt: now,
+                    isActive: true,
+                    verificationStatus: sql`case when ${opportunities.verificationStatus} in ('expired','rejected') then 'discovered' else ${opportunities.verificationStatus} end`,
+                  },
+                })
+                .returning({ id: opportunities.id });
+              accepted += res.length;
+            }
 
-        perSource.push({ sourceKey: src.key, status, detail: pageError ?? `${raws.length} listings fetched across ${pages} page(s).`, fetched: raws.length, accepted, rejected, duplicates, pages, durationMs });
+            await tx
+              .update(sources)
+              .set({
+                status,
+                statusDetail: pageError ? `Page fetch failed after ${pages} page(s): ${pageError}` : null,
+                lastRunAt: new Date(),
+                lastSuccessAt: new Date(),
+                lastError: pageError,
+                fetchedTotal: sql`${sources.fetchedTotal} + ${raws.length}`,
+                acceptedTotal: sql`${sources.acceptedTotal} + ${accepted}`,
+                rejectedTotal: sql`${sources.rejectedTotal} + ${rejected}`,
+                duplicateTotal: sql`${sources.duplicateTotal} + ${duplicates}`,
+                consecutiveFailures: pageError ? sql`${sources.consecutiveFailures} + 1` : 0,
+                avgDurationMs: durationMs,
+              })
+              .where(eq(sources.key, src.key));
+          });
+
+          perSource.push({ sourceKey: src.key, status, detail: pageError ?? `${raws.length} listings fetched across ${pages} page(s).`, fetched: raws.length, accepted, rejected, duplicates, pages, durationMs });
+        } catch (dbErr) {
+          const errMsg = trimError(dbErr);
+          await db
+            .update(sources)
+            .set({
+              status: "error",
+              statusDetail: `Database batch error: ${errMsg}`,
+              lastRunAt: new Date(),
+              lastError: errMsg,
+              consecutiveFailures: sql`${sources.consecutiveFailures} + 1`,
+            })
+            .where(eq(sources.key, src.key))
+            .catch(() => undefined);
+          perSource.push({ sourceKey: src.key, status: "error", detail: errMsg, fetched: raws.length, accepted: 0, rejected, duplicates, pages, durationMs: Date.now() - t0 });
+        }
       }
 
       const result: DiscoveryResult = {

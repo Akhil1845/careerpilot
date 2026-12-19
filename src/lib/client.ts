@@ -5,12 +5,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export type ApiError = { error: string; details?: string[]; retryAfter?: number; [key: string]: unknown };
 
 export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
-    credentials: "same-origin",
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: init?.signal ?? AbortSignal.timeout(30_000),
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "TimeoutError") {
+      throw new Error("The request timed out. Please try again.");
+    }
+    throw e;
+  }
   const text = await res.text();
   let payload: unknown = null;
   try {
@@ -35,7 +44,15 @@ export const api = {
   patch: <T,>(url: string, body?: unknown) => apiRequest<T>(url, { method: "PATCH", body: JSON.stringify(body ?? {}) }),
   del: <T,>(url: string) => apiRequest<T>(url, { method: "DELETE" }),
   upload: async <T,>(url: string, form: FormData): Promise<T> => {
-    const res = await fetch(url, { method: "POST", body: form, credentials: "same-origin" });
+    let res: Response;
+    try {
+      res = await fetch(url, { method: "POST", body: form, credentials: "same-origin", signal: AbortSignal.timeout(60_000) });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "TimeoutError") {
+        throw new Error("Upload timed out. Please try a smaller file or try again.");
+      }
+      throw e;
+    }
     const payload = await res.json().catch(() => null);
     if (!res.ok) {
       const error = new Error((payload as ApiError)?.error ?? `Upload failed (${res.status})`) as Error & ApiError;

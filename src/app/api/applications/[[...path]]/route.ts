@@ -80,11 +80,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       if (!opp) return fail("Opportunity not found.", 404);
       const existing = (await db.select().from(applications).where(and(eq(applications.userId, user.id), eq(applications.opportunityId, opp.id))).limit(1))[0];
       if (existing) return fail("This opportunity is already in your tracker.", 409, { applicationId: existing.id });
-      const [created] = await db
-        .insert(applications)
-        .values({ userId: user.id, opportunityId: opp.id, status: parsed.data.status ?? "saved", notes: parsed.data.notes ?? null, deadline: opp.deadline })
-        .returning();
-      await db.insert(applicationEvents).values({ applicationId: created!.id, fromStatus: null, toStatus: created!.status, note: "Added to tracker" });
+      const created = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(applications)
+          .values({ userId: user.id, opportunityId: opp.id, status: parsed.data.status ?? "saved", notes: parsed.data.notes ?? null, deadline: opp.deadline })
+          .returning();
+        await tx.insert(applicationEvents).values({ applicationId: row!.id, fromStatus: null, toStatus: row!.status, note: "Added to tracker" });
+        return row!;
+      });
       return ok({ application: created }, 201);
     }
 
@@ -97,8 +100,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       if (!existing) return fail("Application not found.", 404);
       const patch: Record<string, unknown> = { status: parsed.data.status, updatedAt: new Date() };
       if (parsed.data.status === "applied" && !existing.appliedAt) patch.appliedAt = new Date();
-      await db.update(applications).set(patch).where(and(eq(applications.id, id), eq(applications.userId, user.id)));
-      await db.insert(applicationEvents).values({ applicationId: id, fromStatus: existing.status, toStatus: parsed.data.status, note: parsed.data.note ?? null });
+      await db.transaction(async (tx) => {
+        await tx.update(applications).set(patch).where(and(eq(applications.id, id), eq(applications.userId, user.id)));
+        await tx.insert(applicationEvents).values({ applicationId: id, fromStatus: existing.status, toStatus: parsed.data.status, note: parsed.data.note ?? null });
+      });
       return ok({ ok: true, status: parsed.data.status });
     }
     return fail("Unknown application endpoint.", 404);
@@ -134,11 +139,14 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ path?: string
       patch.status = parsed.data.status;
       if (parsed.data.status === "applied" && !existing.appliedAt) patch.appliedAt = new Date();
     }
-    const updated = await db.update(applications).set(patch).where(and(eq(applications.id, id), eq(applications.userId, user.id))).returning();
-    if (parsed.data.status && parsed.data.status !== existing.status) {
-      await db.insert(applicationEvents).values({ applicationId: id, fromStatus: existing.status, toStatus: parsed.data.status, note: "Updated from tracker" });
-    }
-    return ok({ application: updated[0] });
+    const updated = await db.transaction(async (tx) => {
+      const rows = await tx.update(applications).set(patch).where(and(eq(applications.id, id), eq(applications.userId, user.id))).returning();
+      if (parsed.data.status && parsed.data.status !== existing.status) {
+        await tx.insert(applicationEvents).values({ applicationId: id, fromStatus: existing.status, toStatus: parsed.data.status, note: "Updated from tracker" });
+      }
+      return rows[0];
+    });
+    return ok({ application: updated });
   } catch (e) {
     return serverError("applications.PATCH", e);
   }

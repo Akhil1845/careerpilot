@@ -193,13 +193,16 @@ export async function PUT(req: Request, ctx: { params: Promise<{ path: string[] 
       if (input.yearsExperience !== undefined) patch.yearsExperience = input.yearsExperience;
       setIf("headline", nullable(input.headline));
 
-      if (input.fullName) {
-        await db.update(users).set({ fullName: input.fullName, updatedAt: new Date() }).where(eq(users.id, user.id));
-      }
-      const updated = await db.update(studentProfiles).set(patch).where(eq(studentProfiles.userId, user.id)).returning();
-      const profile = updated[0]!;
-      const completion = computeCompletion(profile);
-      await db.update(studentProfiles).set({ completion }).where(eq(studentProfiles.userId, user.id));
+      const { profile, completion } = await db.transaction(async (tx) => {
+        if (input.fullName) {
+          await tx.update(users).set({ fullName: input.fullName, updatedAt: new Date() }).where(eq(users.id, user.id));
+        }
+        const updated = await tx.update(studentProfiles).set(patch).where(eq(studentProfiles.userId, user.id)).returning();
+        const nextProfile = updated[0]!;
+        const nextCompletion = computeCompletion(nextProfile);
+        await tx.update(studentProfiles).set({ completion: nextCompletion }).where(eq(studentProfiles.userId, user.id));
+        return { profile: nextProfile, completion: nextCompletion };
+      });
       await logAudit({ userId: user.id, action: "profile.update", target: `user:${user.id}`, ip: clientIp(req) });
       return ok({ profile: { ...profile, completion } });
     }
@@ -271,22 +274,25 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
       }
 
       const analysis = await analyzeResume(text, { userId: user.id, triggeredBy: "user" });
-      await db.update(resumes).set({ isActive: false }).where(and(eq(resumes.userId, user.id), eq(resumes.isActive, true)));
-      const [saved] = await db
-        .insert(resumes)
-        .values({
-          userId: user.id,
-          filename,
-          mimeType,
-          sizeBytes: buffer.byteLength,
-          extractedText: text,
-          analysis: analysis as unknown as Record<string, unknown>,
-          score: analysis.score,
-          isActive: true,
-        })
-        .returning();
-      await logAudit({ userId: user.id, action: "resume.upload", target: `resume:${saved!.id}`, ip, meta: { score: analysis.score } });
-      return ok({ resume: { id: saved!.id, filename: saved!.filename, score: saved!.score, createdAt: saved!.createdAt }, analysis }, 201);
+      const saved = await db.transaction(async (tx) => {
+        await tx.update(resumes).set({ isActive: false }).where(and(eq(resumes.userId, user.id), eq(resumes.isActive, true)));
+        const [inserted] = await tx
+          .insert(resumes)
+          .values({
+            userId: user.id,
+            filename,
+            mimeType,
+            sizeBytes: buffer.byteLength,
+            extractedText: text,
+            analysis: analysis as unknown as Record<string, unknown>,
+            score: analysis.score,
+            isActive: true,
+          })
+          .returning();
+        return inserted!;
+      });
+      await logAudit({ userId: user.id, action: "resume.upload", target: `resume:${saved.id}`, ip, meta: { score: analysis.score } });
+      return ok({ resume: { id: saved.id, filename: saved.filename, score: saved.score, createdAt: saved.createdAt }, analysis }, 201);
     }
 
     if (route === "resume/apply") {

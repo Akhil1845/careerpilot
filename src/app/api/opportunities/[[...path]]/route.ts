@@ -259,43 +259,46 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       const prep = await prepareApplication({ userId: user.id, fullName: user.fullName, email: user.email, profile, opp, match, triggeredBy: "user" });
 
       const existing = (await db.select().from(applications).where(and(eq(applications.userId, user.id), eq(applications.opportunityId, id))).limit(1))[0];
-      let applicationId: number;
-      if (existing) {
-        const nextStatus = APPLIED_STATUSES.includes(existing.status) ? existing.status : "preparing";
-        await db.update(applications).set({ coverLetter: prep.coverLetter, emailDraft: `${prep.emailDraft.subject}\n\n${prep.emailDraft.body}`, status: nextStatus, updatedAt: new Date() }).where(eq(applications.id, existing.id));
-        applicationId = existing.id;
-        if (existing.status !== nextStatus) {
-          await db.insert(applicationEvents).values({ applicationId, fromStatus: existing.status, toStatus: nextStatus, note: "Application pack prepared" });
+      const nextStatus = existing && APPLIED_STATUSES.includes(existing.status) ? existing.status : "preparing";
+      const applicationId = await db.transaction(async (tx) => {
+        let appId: number;
+        if (existing) {
+          await tx.update(applications).set({ coverLetter: prep.coverLetter, emailDraft: `${prep.emailDraft.subject}\n\n${prep.emailDraft.body}`, status: nextStatus, updatedAt: new Date() }).where(eq(applications.id, existing.id));
+          appId = existing.id;
+          if (existing.status !== nextStatus) {
+            await tx.insert(applicationEvents).values({ applicationId: appId, fromStatus: existing.status, toStatus: nextStatus, note: "Application pack prepared" });
+          }
+        } else {
+          const [created] = await tx
+            .insert(applications)
+            .values({ userId: user.id, opportunityId: id, status: "preparing", coverLetter: prep.coverLetter, emailDraft: `${prep.emailDraft.subject}\n\n${prep.emailDraft.body}`, deadline: opp.deadline })
+            .returning({ id: applications.id });
+          appId = created!.id;
+          await tx.insert(applicationEvents).values({ applicationId: appId, fromStatus: null, toStatus: "preparing", note: "Application pack prepared" });
         }
-      } else {
-        const [created] = await db
-          .insert(applications)
-          .values({ userId: user.id, opportunityId: id, status: "preparing", coverLetter: prep.coverLetter, emailDraft: `${prep.emailDraft.subject}\n\n${prep.emailDraft.body}`, deadline: opp.deadline })
-          .returning({ id: applications.id });
-        applicationId = created!.id;
-        await db.insert(applicationEvents).values({ applicationId, fromStatus: null, toStatus: "preparing", note: "Application pack prepared" });
-      }
-      await db.insert(savedOpportunities).values({ userId: user.id, opportunityId: id }).onConflictDoNothing();
-      return ok({ prep, applicationId, status: existing && APPLIED_STATUSES.includes(existing.status) ? existing.status : "preparing" });
+        await tx.insert(savedOpportunities).values({ userId: user.id, opportunityId: id }).onConflictDoNothing();
+        return appId;
+      });
+      return ok({ prep, applicationId, status: nextStatus });
     }
 
     if (action === "mark-applied") {
       const parsed = await parseJson(req, z.object({ reference: z.string().max(120).optional(), note: z.string().max(600).optional(), confirmed: z.literal(true) }));
       if (parsed.error) return parsed.error;
       const existing = (await db.select().from(applications).where(and(eq(applications.userId, user.id), eq(applications.opportunityId, id))).limit(1))[0];
-      let applicationId: number;
-      if (existing) {
-        await db.update(applications).set({ status: "applied", appliedAt: new Date(), submissionMethod: "external", externalReference: parsed.data.reference ?? null, notes: parsed.data.note ?? existing.notes, updatedAt: new Date() }).where(eq(applications.id, existing.id));
-        applicationId = existing.id;
-        await db.insert(applicationEvents).values({ applicationId, fromStatus: existing.status, toStatus: "applied", note: parsed.data.note ?? "Student confirmed the application was submitted on the employer's site." });
-      } else {
-        const [created] = await db
+      const applicationId = await db.transaction(async (tx) => {
+        if (existing) {
+          await tx.update(applications).set({ status: "applied", appliedAt: new Date(), submissionMethod: "external", externalReference: parsed.data.reference ?? null, notes: parsed.data.note ?? existing.notes, updatedAt: new Date() }).where(eq(applications.id, existing.id));
+          await tx.insert(applicationEvents).values({ applicationId: existing.id, fromStatus: existing.status, toStatus: "applied", note: parsed.data.note ?? "Student confirmed the application was submitted on the employer's site." });
+          return existing.id;
+        }
+        const [created] = await tx
           .insert(applications)
           .values({ userId: user.id, opportunityId: id, status: "applied", appliedAt: new Date(), submissionMethod: "external", externalReference: parsed.data.reference ?? null, notes: parsed.data.note ?? null, deadline: opp.deadline })
           .returning({ id: applications.id });
-        applicationId = created!.id;
-        await db.insert(applicationEvents).values({ applicationId, fromStatus: null, toStatus: "applied", note: "Student confirmed the application was submitted on the employer's site." });
-      }
+        await tx.insert(applicationEvents).values({ applicationId: created!.id, fromStatus: null, toStatus: "applied", note: "Student confirmed the application was submitted on the employer's site." });
+        return created!.id;
+      });
       await logAudit({ userId: user.id, action: "application.confirm_external", target: `opportunity:${id}`, ip });
       return ok({ applicationId, status: "applied" });
     }
