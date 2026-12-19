@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { opportunities, opportunityMatches, resumes, studentProfiles } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
-import { fail, ok, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
+import { fail, ok, parseBoundedInt, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
 import { aiStatus } from "@/lib/ai/provider";
 import { analyzeResume } from "@/lib/agents/resume";
 import { buildRoadmap, computeSkillGap, roleKeyFromTitle, runCareerGuidanceAgent } from "@/lib/agents/career";
@@ -22,7 +22,15 @@ async function topOpportunity(userId: number) {
     .select({ o: opportunities })
     .from(opportunityMatches)
     .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
-    .where(and(eq(opportunityMatches.userId, userId), eq(opportunities.isActive, true)))
+    .where(
+      and(
+        eq(opportunityMatches.userId, userId),
+        eq(opportunities.isActive, true),
+        ne(opportunities.verificationStatus, "rejected"),
+        ne(opportunities.verificationStatus, "expired"),
+        sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`,
+      ),
+    )
     .orderBy(desc(opportunityMatches.score))
     .limit(1);
   return rows[0]?.o ?? null;
@@ -43,7 +51,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ path: string[] 
       return ok({ report });
     }
     if (route === "interview") {
-      const oppId = Number(url.searchParams.get("opportunity") ?? 0);
+      const oppId = parseBoundedInt(url.searchParams.get("opportunity"), 0, 0, 2_000_000_000);
       const profile = await profileFor(user.id);
       const opp = oppId > 0 ? (await db.select().from(opportunities).where(eq(opportunities.id, oppId)).limit(1))[0] : await topOpportunity(user.id);
       if (!opp) return fail("No opportunity available for interview preparation yet. Save or discover an opportunity first.", 404);

@@ -6,6 +6,7 @@ import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
 import { clientIp, fail, ok, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
 import { cleanStringList, computeCompletion, recomputeSkills } from "@/lib/profile";
 import { ResumeParseError, parseResume } from "@/lib/resume-parser";
+import { isSafeHttpUrl } from "@/lib/url";
 import { analyzeResume } from "@/lib/agents/resume";
 import { runDatabaseIntelAgent } from "@/lib/agents/dbintel";
 import { normalizeWeights } from "@/lib/weights";
@@ -19,7 +20,15 @@ const urlField = z
   .optional()
   .nullable()
   .transform((v) => (v && v.length > 0 ? v : null))
-  .refine((v) => v === null || /^https?:\/\/[^\s]+$/i.test(v), "Must be a valid http(s) URL");
+  .refine((v) => v === null || isSafeHttpUrl(v), "Must be a valid http(s) URL");
+
+const optionalHttpUrlField = z
+  .string()
+  .trim()
+  .max(400)
+  .optional()
+  .transform((v) => (v && v.length > 0 ? v : undefined))
+  .refine((v) => v === undefined || isSafeHttpUrl(v), "Must be a valid http(s) URL");
 
 const profileSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
@@ -41,7 +50,7 @@ const profileSchema = z.object({
         title: z.string().trim().min(1).max(160),
         description: z.string().trim().max(800).default(""),
         technologies: z.array(z.string().trim().max(60)).max(20).default([]),
-        link: z.string().trim().max(400).optional(),
+        link: optionalHttpUrlField,
       }),
     )
     .max(15)
@@ -52,7 +61,7 @@ const profileSchema = z.object({
         name: z.string().trim().min(1).max(160),
         issuer: z.string().trim().max(120).optional(),
         year: z.string().trim().max(10).optional(),
-        url: z.string().trim().max(400).optional(),
+        url: optionalHttpUrlField,
       }),
     )
     .max(20)
@@ -294,8 +303,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
               cgpa: z.number().min(0).max(10).nullable().optional(),
             })
             .optional(),
-          projects: z.array(z.object({ title: z.string().max(160), description: z.string().max(800), technologies: z.array(z.string().max(60)).max(20) })).max(15).optional(),
-          certifications: z.array(z.object({ name: z.string().max(160), issuer: z.string().max(120).nullable().optional() })).max(20).optional(),
+          projects: z.array(z.object({ title: z.string().max(160), description: z.string().max(800), technologies: z.array(z.string().max(60)).max(20), link: optionalHttpUrlField })).max(15).optional(),
+          certifications: z.array(z.object({ name: z.string().max(160), issuer: z.string().max(120).nullable().optional(), url: optionalHttpUrlField })).max(20).optional(),
           experience: z.array(z.object({ company: z.string().max(160), role: z.string().max(140), period: z.string().max(60).nullable().optional() })).max(15).optional(),
           achievements: z.array(z.string().max(300)).max(20).optional(),
           githubUrl: urlField,
@@ -330,7 +339,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
       if (input.certifications) {
         const existing = current.certifications ?? [];
         const names = new Set(existing.map((c) => c.name.toLowerCase()));
-        patch.certifications = [...existing, ...input.certifications.map((c) => ({ name: c.name, issuer: c.issuer ?? undefined })).filter((c) => !names.has(c.name.toLowerCase()))].slice(0, 20);
+        patch.certifications = [...existing, ...input.certifications.map((c) => ({ name: c.name, issuer: c.issuer ?? undefined, url: c.url })).filter((c) => !names.has(c.name.toLowerCase()))].slice(0, 20);
       }
       if (input.experience) {
         const existing = current.experience ?? [];

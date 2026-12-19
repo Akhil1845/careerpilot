@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CalendarClock, ExternalLink, RefreshCw, Trophy } from "lucide-react";
 import { Badge, Button, Card, CardTitle, EmptyState, ErrorState, PageHeader, Skeleton, useToast } from "@/components/ui";
 import { fmtDate, fmtRelative, useApi } from "@/lib/client";
+import { safeHttpUrl } from "@/lib/url";
 
 type Contest = { platform: string; name: string; startTime: string; durationMinutes: number; url: string; phase?: string };
 type Response = { contests: Contest[]; notes: string[]; sources: { provider: string; ok: boolean; detail: string }[]; fetchedAt: string; cached: boolean; error?: string };
@@ -71,9 +72,11 @@ export default function ContestsPage() {
                   </p>
                   <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
                     <span className="text-[12px] text-muted">Starts in {Math.max(0, Math.ceil((new Date(c.startTime).getTime() - new Date(data.fetchedAt).getTime()) / 3600000))} hour(s)</span>
-                    <a href={c.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-brand hover:underline">
-                      Registration / contest page <ExternalLink size={12} />
-                    </a>
+                    {safeHttpUrl(c.url) ? (
+                      <a href={safeHttpUrl(c.url)!} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-brand hover:underline">
+                        Registration / contest page <ExternalLink size={12} />
+                      </a>
+                    ) : null}
                   </div>
                 </Card>
               ))}

@@ -22,7 +22,7 @@ export async function GET() {
       db
         .select({
           total: sql<number>`count(*)::int`,
-          active: sql<number>`sum(case when is_active then 1 else 0 end)::int`,
+          active: sql<number>`sum(case when is_active and verification_status not in ('rejected','expired') and (deadline is null or deadline > now()) then 1 else 0 end)::int`,
           newToday: sql<number>`sum(case when first_seen_at > now() - interval '1 day' then 1 else 0 end)::int`,
           internships: sql<number>`sum(case when opportunity_type = 'internship' then 1 else 0 end)::int`,
         })
@@ -46,12 +46,28 @@ export async function GET() {
         })
         .from(opportunityMatches)
         .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
-        .where(and(eq(opportunityMatches.userId, user.id), eq(opportunities.isActive, true))),
+        .where(
+          and(
+            eq(opportunityMatches.userId, user.id),
+            eq(opportunities.isActive, true),
+            ne(opportunities.verificationStatus, "rejected"),
+            ne(opportunities.verificationStatus, "expired"),
+            sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`,
+          ),
+        ),
       db
         .select({ m: opportunityMatches, o: opportunities })
         .from(opportunityMatches)
         .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
-        .where(and(eq(opportunityMatches.userId, user.id), eq(opportunities.isActive, true)))
+        .where(
+          and(
+            eq(opportunityMatches.userId, user.id),
+            eq(opportunities.isActive, true),
+            ne(opportunities.verificationStatus, "rejected"),
+            ne(opportunities.verificationStatus, "expired"),
+            sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`,
+          ),
+        )
         .orderBy(desc(opportunityMatches.score))
         .limit(6),
       db
@@ -72,7 +88,15 @@ export async function GET() {
         .select({ domain: opportunities.domain, count: sql<number>`count(*)::int`, avgScore: sql<number>`coalesce(round(avg(${opportunityMatches.score})), 0)::int` })
         .from(opportunityMatches)
         .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
-        .where(and(eq(opportunityMatches.userId, user.id), eq(opportunities.isActive, true), ne(opportunities.verificationStatus, "rejected")))
+        .where(
+          and(
+            eq(opportunityMatches.userId, user.id),
+            eq(opportunities.isActive, true),
+            ne(opportunities.verificationStatus, "rejected"),
+            ne(opportunities.verificationStatus, "expired"),
+            sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`,
+          ),
+        )
         .groupBy(opportunities.domain)
         .orderBy(desc(sql`count(*)`))
         .limit(6),

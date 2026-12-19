@@ -6,6 +6,7 @@ import { opportunities, sources } from "@/db/schema";
 import { CONNECTORS, CONNECTOR_BY_KEY, HttpFetchError, type Connector, type RawOpportunity } from "@/lib/agents/connectors";
 import { classifyDomain, extractSkillsFromText, isTechnicalSkill, normalizeKnownSkills } from "@/lib/skills";
 import { trimError, withAgentRun } from "@/lib/agents/run";
+import { isSafeHttpUrl, safeHttpUrl } from "@/lib/url";
 
 const INTERN_RE = /\b(intern|internship|interns|trainee|apprentice|apprenticeship|graduate program|graduate scheme|new grad|university grad|early career|working student|praktikum|placement|co-?op|fresher|entry[- ]level|junior)\b/i;
 /** Titles must look like a technology / data role; descriptions are too noisy to decide this. */
@@ -123,7 +124,7 @@ export function normalizeOpportunity(c: Connector, raw: RawOpportunity): Normali
     externalUrl: raw.url.slice(0, 2000),
     title,
     company,
-    companyLogoUrl: raw.companyLogoUrl?.slice(0, 500) ?? null,
+    companyLogoUrl: safeHttpUrl(raw.companyLogoUrl)?.slice(0, 500) ?? null,
     description,
     opportunityType: isInternship ? "internship" : "job",
     employmentType: raw.employmentType?.slice(0, 60) ?? null,
@@ -154,7 +155,7 @@ export function normalizeOpportunity(c: Connector, raw: RawOpportunity): Normali
  * recruiting, operations) are rejected and counted.
  */
 export function isRelevant(n: NormalizedOpportunity): { keep: boolean; reason?: string } {
-  if (!n.externalUrl.startsWith("http")) return { keep: false, reason: "missing_application_url" };
+  if (!isSafeHttpUrl(n.externalUrl)) return { keep: false, reason: "missing_application_url" };
   if (!n.title || n.title === "Untitled") return { keep: false, reason: "missing_title" };
   const titleInScope = TECH_TITLE_RE.test(n.title);
   if (n.opportunityType === "internship") {

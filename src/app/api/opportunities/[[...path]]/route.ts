@@ -3,7 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, isNotNull, lte, ne, or, sql, type S
 import { db } from "@/db";
 import { applications, applicationEvents, opportunities, opportunityMatches, savedOpportunities, sources } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
-import { clientIp, fail, ok, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
+import { clientIp, fail, ok, parseBoundedInt, parseJson, rateLimit, serverError, tooMany } from "@/lib/http";
 import { discoverOpportunities } from "@/lib/agents/discovery";
 import { verifyOpportunities } from "@/lib/agents/verification";
 import { getMatchFor, runMatchingAgent } from "@/lib/agents/matching";
@@ -38,10 +38,14 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
       const skill = url.searchParams.get("skill")?.trim().slice(0, 60) ?? "";
       const closing = url.searchParams.get("closing") === "1";
       const sort = url.searchParams.get("sort") ?? "recent";
-      const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit") ?? 24)));
-      const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+      const limit = parseBoundedInt(url.searchParams.get("limit"), 24, 1, 60);
+      const page = parseBoundedInt(url.searchParams.get("page"), 1, 1, 500);
 
       const conds: SQL[] = [eq(opportunities.isActive, true), ne(opportunities.verificationStatus, "rejected")];
+      if (status !== "expired") {
+        conds.push(ne(opportunities.verificationStatus, "expired"));
+        conds.push(sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`);
+      }
       if (q) {
         const like = `%${q}%`;
         conds.push(or(ilike(opportunities.title, like), ilike(opportunities.company, like), ilike(opportunities.description, like))!);
@@ -102,10 +106,16 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
     }
 
     if (path[0] === "recommendations") {
-      const minScore = Number(url.searchParams.get("minScore") ?? 0);
+      const minScore = parseBoundedInt(url.searchParams.get("minScore"), 0, 0, 100);
       const onlyEligible = url.searchParams.get("eligible") === "1";
-      const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit") ?? 30)));
-      const conds: SQL[] = [eq(opportunityMatches.userId, user.id), eq(opportunities.isActive, true), ne(opportunities.verificationStatus, "rejected")];
+      const limit = parseBoundedInt(url.searchParams.get("limit"), 30, 1, 60);
+      const conds: SQL[] = [
+        eq(opportunityMatches.userId, user.id),
+        eq(opportunities.isActive, true),
+        ne(opportunities.verificationStatus, "rejected"),
+        ne(opportunities.verificationStatus, "expired"),
+        sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`,
+      ];
       if (minScore > 0) conds.push(sql`${opportunityMatches.score} >= ${minScore}`);
       if (onlyEligible) conds.push(inArray(opportunityMatches.eligibility, ["eligible", "likely_eligible"]));
       const rows = await db

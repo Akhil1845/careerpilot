@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Bot, Send, Sparkles, UserRound, Wrench } from "lucide-react";
 import { Badge, Button, Card, ErrorState, PageHeader, Skeleton, Textarea } from "@/components/ui";
 import { api, cx, fmtRelative, useApi } from "@/lib/client";
+import { safeHttpUrl, safeInternalPath } from "@/lib/url";
 
 type CardItem = { kind: string; title: string; subtitle?: string; href?: string; externalUrl?: string };
 type Message = { id: number | string; role: string; content: string; cards: CardItem[] | null; createdAt: string; meta?: { tools?: string[]; provider?: string } };
@@ -110,12 +111,12 @@ export default function AssistantPage() {
                           </div>
                           <div className="flex shrink-0 gap-2">
                             {c.href ? (
-                              <Link href={c.href} className="text-[12px] font-medium text-brand hover:underline">
+                              <Link href={safeInternalPath(c.href, "/recommended")} className="text-[12px] font-medium text-brand hover:underline">
                                 Details
                               </Link>
                             ) : null}
-                            {c.externalUrl ? (
-                              <a href={c.externalUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1 text-[12px] font-medium text-brand hover:underline">
+                            {safeHttpUrl(c.externalUrl) ? (
+                              <a href={safeHttpUrl(c.externalUrl)!} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1 text-[12px] font-medium text-brand hover:underline">
                                 Original <ArrowUpRight size={12} />
                               </a>
                             ) : null}

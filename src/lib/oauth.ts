@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { safeInternalPath } from "@/lib/url";
 
 export type OAuthMode = "login" | "register";
 
@@ -23,10 +24,7 @@ export function googleConfigured(): boolean {
 
 /** Allow only same-origin relative paths for post-login redirects. */
 export function sanitizeNextPath(next: string | null | undefined, fallback = "/dashboard"): string {
-  if (!next) return fallback;
-  const trimmed = next.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) return fallback;
-  return trimmed;
+  return safeInternalPath(next, fallback);
 }
 
 export function resolveAppOrigin(req: Request): string {

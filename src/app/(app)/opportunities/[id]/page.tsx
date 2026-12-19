@@ -6,6 +6,7 @@ import { ArrowLeft, ExternalLink, GraduationCap, ShieldAlert, ShieldCheck, Trian
 import { Badge, Card, CardTitle, ErrorState, PageHeader, Skeleton } from "@/components/ui";
 import { OpportunityCard } from "@/components/opportunity-card";
 import { fmtDate, fmtRelative, useApi } from "@/lib/client";
+import { safeHttpUrl } from "@/lib/url";
 
 type Detail = {
   opportunity: {
@@ -59,7 +60,7 @@ type Detail = {
 export default function OpportunityDetailPage() {
   const params = useParams<{ id: string }>();
   const id = Number(params?.id);
-  const { data, error, loading, refetch } = useApi<Detail>(Number.isFinite(id) ? `/api/opportunities/${id}` : null);
+  const { data, error, loading, refetch } = useApi<Detail>(Number.isInteger(id) && id > 0 ? `/api/opportunities/${id}` : null);
 
   if (loading && !data) {
     return (
@@ -73,6 +74,7 @@ export default function OpportunityDetailPage() {
   if (!data) return null;
   const o = data.opportunity;
   const m = data.match;
+  const externalHref = safeHttpUrl(o.externalUrl);
 
   return (
     <div>
@@ -109,7 +111,7 @@ export default function OpportunityDetailPage() {
       <div className="mt-5 grid gap-5 lg:grid-cols-[1.5fr_1fr]">
         <div className="space-y-5">
           <Card>
-            <CardTitle title="Role details" action={<a href={o.externalUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-brand hover:underline">Original listing <ExternalLink size={13} /></a>} />
+            <CardTitle title="Role details" action={externalHref ? <a href={externalHref} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-brand hover:underline">Original listing <ExternalLink size={13} /></a> : undefined} />
             <dl className="grid gap-3 sm:grid-cols-2">
               {[
                 ["Type", o.opportunityType === "internship" ? "Internship" : "Job"],
@@ -238,9 +240,11 @@ export default function OpportunityDetailPage() {
                 </p>
                 <p>Source key: <span className="font-mono text-[11.5px]">{data.source.key}</span></p>
                 <p className="text-muted">{data.source.permittedUseNote}</p>
-                <a href={o.externalUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-block pt-1 font-medium text-brand hover:underline">
-                  Open the original posting
-                </a>
+                {externalHref ? (
+                  <a href={externalHref} target="_blank" rel="noopener noreferrer nofollow" className="inline-block pt-1 font-medium text-brand hover:underline">
+                    Open the original posting
+                  </a>
+                ) : null}
               </div>
             ) : (
               <p className="text-[13px] text-muted">Source metadata is unavailable.</p>

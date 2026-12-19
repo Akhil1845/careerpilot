@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ClipboardList, ExternalLink, Trash2 } from "lucide-react";
 import { Badge, Button, Card, CardTitle, EmptyState, ErrorState, PageHeader, Select, Skeleton, Textarea, useToast } from "@/components/ui";
 import { api, cx, daysUntil, fmtDate, STATUS_LABELS, useApi } from "@/lib/client";
+import { safeHttpUrl } from "@/lib/url";
 
 type ApplicationRow = {
   id: number;
@@ -153,9 +154,11 @@ export default function ApplicationsPage() {
                     ))}
                   </Select>
                   <div className="flex gap-2">
-                    <a href={app.opportunity.externalUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-line bg-white px-3 py-2 text-[12.5px] font-medium text-ink hover:bg-surface-2">
-                      Open job page <ExternalLink size={12} />
-                    </a>
+                    {safeHttpUrl(app.opportunity.externalUrl) ? (
+                      <a href={safeHttpUrl(app.opportunity.externalUrl)!} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-line bg-white px-3 py-2 text-[12.5px] font-medium text-ink hover:bg-surface-2">
+                        Open job page <ExternalLink size={12} />
+                      </a>
+                    ) : null}
                     <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} onClick={() => remove(app.id)} loading={busy === app.id}>
                       Remove
                     </Button>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Bell, CheckCheck } from "lucide-react";
 import { Badge, Button, Card, EmptyState, ErrorState, PageHeader, Skeleton, useToast } from "@/components/ui";
 import { api, cx, fmtRelative, useApi } from "@/lib/client";
+import { safeInternalPath } from "@/lib/url";
 
 type Notification = { id: number; type: string; title: string; body: string; link: string | null; severity: string; readAt: string | null; createdAt: string };
 type Response = { notifications: Notification[]; unread: number; emailDelivery: "configured" | "not_configured" };
@@ -72,7 +73,7 @@ export default function NotificationsPage() {
               <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[12px]">
                 <span className="text-muted">{fmtRelative(n.createdAt)}</span>
                 {n.link ? (
-                  <Link href={n.link} className="font-medium text-brand hover:underline">
+                  <Link href={safeInternalPath(n.link, "/dashboard")} className="font-medium text-brand hover:underline">
                     Open
                   </Link>
                 ) : null}

@@ -6,6 +6,7 @@ import { Code2, ExternalLink, RefreshCw, Star } from "lucide-react";
 import { Badge, Button, Card, CardTitle, EmptyState, ErrorState, PageHeader, Skeleton, Stat } from "@/components/ui";
 import { ChartBars } from "@/components/charts";
 import { fmtRelative, useApi } from "@/lib/client";
+import { safeHttpUrl } from "@/lib/url";
 
 type GithubAnalytics = {
   username: string;
@@ -71,9 +72,11 @@ export default function GithubPage() {
                 {data.profile.bio ? <p className="mt-1.5 text-[13px] leading-relaxed text-slate-600">{data.profile.bio}</p> : null}
               </div>
               <div className="text-right">
-                <a href={data.profile.htmlUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-brand hover:underline">
-                  Open GitHub profile <ExternalLink size={12} />
-                </a>
+                {safeHttpUrl(data.profile.htmlUrl) ? (
+                  <a href={safeHttpUrl(data.profile.htmlUrl)!} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-brand hover:underline">
+                    Open GitHub profile <ExternalLink size={12} />
+                  </a>
+                ) : null}
                 <p className="mt-1 text-[11.5px] text-muted">Fetched {fmtRelative(data.fetchedAt)}{data.cached ? " (cached)" : ""}</p>
               </div>
             </div>
@@ -101,9 +104,13 @@ export default function GithubPage() {
                   {data.repos.slice(0, 8).map((r) => (
                     <li key={r.name} className="rounded-xl border border-line px-3.5 py-2.5">
                       <div className="flex items-start justify-between gap-2">
-                        <a href={r.htmlUrl} target="_blank" rel="noopener noreferrer nofollow" className="truncate text-[13px] font-medium text-ink hover:text-brand">
-                          {r.name}
-                        </a>
+                        {safeHttpUrl(r.htmlUrl) ? (
+                          <a href={safeHttpUrl(r.htmlUrl)!} target="_blank" rel="noopener noreferrer nofollow" className="truncate text-[13px] font-medium text-ink hover:text-brand">
+                            {r.name}
+                          </a>
+                        ) : (
+                          <span className="truncate text-[13px] font-medium text-ink">{r.name}</span>
+                        )}
                         <span className="flex shrink-0 items-center gap-2 text-[12px] text-muted">
                           {r.language ? <Badge tone="neutral">{r.language}</Badge> : null}
                           <span className="inline-flex items-center gap-1">

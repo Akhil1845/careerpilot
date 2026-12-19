@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { applications, notifications, opportunities, opportunityMatches, preferences, users } from "@/db/schema";
 import { withAgentRun } from "@/lib/agents/run";
@@ -61,7 +61,17 @@ export async function notifyHighMatches(userId: number, triggeredBy = "matching"
     .select({ match: opportunityMatches, opp: opportunities })
     .from(opportunityMatches)
     .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
-    .where(and(eq(opportunityMatches.userId, userId), gte(opportunityMatches.score, minScore), gte(opportunityMatches.computedAt, since), eq(opportunities.isActive, true)))
+    .where(
+      and(
+        eq(opportunityMatches.userId, userId),
+        gte(opportunityMatches.score, minScore),
+        gte(opportunityMatches.computedAt, since),
+        eq(opportunities.isActive, true),
+        ne(opportunities.verificationStatus, "rejected"),
+        ne(opportunities.verificationStatus, "expired"),
+        sql`coalesce(${opportunities.deadline}, now() + interval '1 day') > now()`,
+      ),
+    )
     .orderBy(desc(opportunityMatches.score))
     .limit(8);
 

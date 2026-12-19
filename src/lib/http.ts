@@ -37,6 +37,15 @@ export async function parseJson<T>(
   }
 }
 
+export function parseBoundedInt(raw: string | null | undefined, fallback: number, min: number, max: number): number {
+  if (raw === null || raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
 export function clientIp(req: Request): string {
   const fwd = req.headers.get("x-forwarded-for");
   if (fwd) return fwd.split(",")[0]!.trim();

@@ -6,6 +6,7 @@ import { Activity, Bell, CalendarClock, CheckCircle2, Clock, FileText, Radar, Sp
 import { Badge, Button, Card, CardTitle, ErrorState, PageHeader, ScoreRing, Skeleton, Stat, useToast } from "@/components/ui";
 import { ChartArea, ChartBars, ChartPie, LegendList } from "@/components/charts";
 import { api, daysUntil, fmtDate, fmtRelative, STATUS_LABELS, useApi } from "@/lib/client";
+import { safeHttpUrl } from "@/lib/url";
 
 type Dashboard = {
   profile: { completion: number; missingFields: string[]; skillsDetected: string[]; targetRole: string | null };
@@ -246,9 +247,13 @@ export default function DashboardPage() {
               {data.contests.map((c) => (
                 <li key={`${c.platform}-${c.name}`} className="rounded-xl border border-line px-3 py-2.5">
                   <div className="flex items-start justify-between gap-2">
-                    <a href={c.url} target="_blank" rel="noopener noreferrer nofollow" className="text-[13px] font-medium text-ink hover:text-brand">
-                      {c.name}
-                    </a>
+                    {safeHttpUrl(c.url) ? (
+                      <a href={safeHttpUrl(c.url)!} target="_blank" rel="noopener noreferrer nofollow" className="text-[13px] font-medium text-ink hover:text-brand">
+                        {c.name}
+                      </a>
+                    ) : (
+                      <span className="text-[13px] font-medium text-ink">{c.name}</span>
+                    )}
                     <Badge tone={c.platform === "Codeforces" ? "brand" : "warning"}>{c.platform}</Badge>
                   </div>
                   <p className="mt-0.5 inline-flex items-center gap-1.5 text-[12px] text-muted">

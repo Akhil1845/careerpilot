@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { opportunities, type Opportunity } from "@/db/schema";
 import { withAgentRun } from "@/lib/agents/run";
+import { isSafeHttpUrl } from "@/lib/url";
 
 export type VerificationNote = { code: string; level: "info" | "warning" | "critical"; message: string };
 export type VerificationOutcome = {
@@ -28,7 +29,8 @@ export function analyseListing(opp: Pick<Opportunity, "title" | "company" | "des
 
   if (!opp.company || opp.company.trim().length < 2) notes.push({ code: "missing_company", level: "warning", message: "The source did not provide a company name, so the employer cannot be identified." });
   if (!opp.description || opp.description.trim().length < 120) notes.push({ code: "thin_description", level: "warning", message: "The listing has very little description text, so role requirements cannot be assessed." });
-  if (!opp.externalUrl.startsWith("https://")) notes.push({ code: "insecure_application_url", level: "warning", message: "The application link is not served over HTTPS." });
+  if (!isSafeHttpUrl(opp.externalUrl)) notes.push({ code: "invalid_application_url", level: "critical", message: "The application link is not a valid http(s) URL." });
+  else if (!opp.externalUrl.startsWith("https://")) notes.push({ code: "insecure_application_url", level: "warning", message: "The application link is not served over HTTPS." });
   if (SHORTENERS.test(opp.externalUrl)) notes.push({ code: "url_shortener", level: "critical", message: "The application link uses a URL shortener, so the real destination cannot be confirmed." });
   if (opp.deadline && opp.deadline.getTime() < now.getTime()) notes.push({ code: "deadline_passed", level: "critical", message: `The stated application deadline (${opp.deadline.toISOString().slice(0, 10)}) has passed.` });
   if (opp.duplicateOf) notes.push({ code: "duplicate_listing", level: "info", message: `The same role appears to be listed earlier as opportunity #${opp.duplicateOf}; the original listing is kept as the primary record.` });
@@ -48,7 +50,7 @@ export function analyseListing(opp: Pick<Opportunity, "title" | "company" | "des
 
 /** Live link probe. Never bypasses restrictions: 401/403/405/429 are recorded as "restricted". */
 export async function probeLink(url: string): Promise<{ status: string; detail: string }> {
-  if (!/^https?:\/\//i.test(url)) return { status: "invalid", detail: "Not an http(s) URL" };
+  if (!isSafeHttpUrl(url)) return { status: "invalid", detail: "Not an http(s) URL" };
   try {
     const res = await fetch(url, {
       method: "GET",

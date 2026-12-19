@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ArrowUpRight, Bookmark, BookmarkCheck, CalendarClock, CheckCircle2, Copy, FileText, MapPin, Send, Sparkles, TriangleAlert } from "lucide-react";
 import { Badge, Button, Modal, ScoreRing, SkillChip, useToast } from "@/components/ui";
 import { api, cx, daysUntil, ELIGIBILITY_LABELS, fmtDate, fmtRelative, VERIFICATION_LABELS } from "@/lib/client";
+import { safeHttpUrl } from "@/lib/url";
 
 export type OpportunityCardItem = {
   id: number;
@@ -58,6 +59,7 @@ export function OpportunityCard({ item, onChanged, showMatch = true }: { item: O
 
   const expired = item.applyState === "expired";
   const closing = daysUntil(item.deadline);
+  const applyHref = safeHttpUrl(item.externalUrl);
 
   async function toggleSave() {
     setBusy("save");
@@ -192,10 +194,14 @@ export function OpportunityCard({ item, onChanged, showMatch = true }: { item: O
           </span>
         ) : (
           <>
-            <a href={item.externalUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-[13px] font-medium text-white transition-colors hover:bg-brand-dark">
-              <Send size={14} /> Apply on employer site
-              <ArrowUpRight size={13} />
-            </a>
+            {applyHref ? (
+              <a href={applyHref} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-[13px] font-medium text-white transition-colors hover:bg-brand-dark">
+                <Send size={14} /> Apply on employer site
+                <ArrowUpRight size={13} />
+              </a>
+            ) : (
+              <span className="text-[12px] text-muted">Application URL unavailable</span>
+            )}
             <Button variant="secondary" size="sm" icon={<FileText size={14} />} loading={busy === "prepare"} onClick={prepare}>
               {prep ? "Application ready" : "Prepare application"}
             </Button>
@@ -220,9 +226,11 @@ export function OpportunityCard({ item, onChanged, showMatch = true }: { item: O
                 Copy cover letter
               </Button>
             ) : null}
-            <a href={item.externalUrl} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3 py-1.5 text-[13px] font-medium text-white hover:bg-brand-dark">
-              Open application page <ArrowUpRight size={13} />
-            </a>
+            {applyHref ? (
+              <a href={applyHref} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3 py-1.5 text-[13px] font-medium text-white hover:bg-brand-dark">
+                Open application page <ArrowUpRight size={13} />
+              </a>
+            ) : null}
             <Button variant="secondary" size="sm" onClick={() => setConfirmOpen(true)} icon={<CheckCircle2 size={14} />}>
               I have submitted this
             </Button>
