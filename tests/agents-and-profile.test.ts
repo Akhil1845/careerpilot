@@ -5,7 +5,15 @@ import { computeMatch, degreesCompatible } from "../src/lib/agents/matching.ts";
 import { analyseListing, verifyOne } from "../src/lib/agents/verification.ts";
 import { isRelevant, normalizeOpportunity } from "../src/lib/agents/discovery.ts";
 import { analyzeResumeDeterministic } from "../src/lib/agents/resume.ts";
-import { CONNECTORS, parseBoardList, parseGoogleCareersFeed, pickPrioritizedRows } from "../src/lib/agents/connectors.ts";
+import {
+  CONNECTORS,
+  mapOracleRequisitionToOpportunity,
+  parseAmazonJobsResponse,
+  parseBoardList,
+  parseGoogleCareersFeed,
+  parseOracleRequisitionsResponse,
+  pickPrioritizedRows,
+} from "../src/lib/agents/connectors.ts";
 import type { Opportunity, StudentProfile } from "../src/db/schema.ts";
 
 function makeProfile(overrides: Partial<StudentProfile> = {}): StudentProfile {
@@ -302,11 +310,64 @@ describe("keyless enterprise connectors", () => {
   it("registers unique connector keys including keyless enterprise feeds", () => {
     const keys = CONNECTORS.map((c) => c.key);
     assert.equal(new Set(keys).size, keys.length);
-    for (const expectedKey of ["google_careers", "devglobaljobs", "himalayas", "smartrecruiters"]) {
+    for (const expectedKey of ["google_careers", "amazon_jobs", "oracle_careers", "devglobaljobs", "himalayas", "smartrecruiters"]) {
       const connector = CONNECTORS.find((c) => c.key === expectedKey);
       assert.ok(connector, `Expected connector ${expectedKey}`);
       assert.equal(connector.authRequirement, "none");
       assert.equal(connector.configured(), true);
     }
+  });
+
+  it("normalizes Amazon Jobs JSON and Oracle Cloud HCM requisitions cleanly", () => {
+    const amz = parseAmazonJobsResponse({
+      jobs: [
+        {
+          id_icims: "10633738",
+          title: "Software Dev Engineer Intern",
+          company_name: "ADCI - Karnataka",
+          job_path: "/en/jobs/10633738/sde-intern",
+          description: "<p>Build backend systems.</p>",
+          basic_qualifications: "- Java or Python",
+          normalized_location: "Bengaluru, Karnataka, IND",
+          posted_date: "December 18, 2026",
+          is_intern: true,
+        },
+      ],
+    });
+    assert.equal(amz.length, 1);
+    assert.equal(amz[0]?.company, "Amazon");
+    assert.equal(amz[0]?.url, "https://www.amazon.jobs/en/jobs/10633738/sde-intern");
+    assert.equal(amz[0]?.employmentType, "internship");
+    assert.ok(amz[0]?.description.includes("Java or Python"));
+
+    const reqs = parseOracleRequisitionsResponse({
+      items: [
+        {
+          requisitionList: [
+            {
+              Id: "338542",
+              Title: "Software Engineer Intern",
+              PostedDate: "2026-12-16",
+              PrimaryLocation: "Bengaluru, Karnataka, India",
+              ShortDescriptionStr: "OCI distributed cloud team.",
+              WorkplaceType: "Hybrid",
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(reqs.length, 1);
+    const mapped = mapOracleRequisitionToOpportunity(reqs[0]!, {
+      Id: "338542",
+      Title: "Software Engineer Intern",
+      ExternalDescriptionStr: "<p>Work on Oracle Cloud Infrastructure in Java.</p>",
+      ExternalQualificationsStr: "<p>Pursuing B.Tech in CS.</p>",
+      Category: "Product and Research",
+      RequisitionType: "Internship",
+    });
+    assert.equal(mapped.company, "Oracle");
+    assert.equal(mapped.url, "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_45001/job/338542");
+    assert.equal(mapped.employmentType, "Internship");
+    assert.ok(mapped.description.includes("Oracle Cloud Infrastructure"));
   });
 });

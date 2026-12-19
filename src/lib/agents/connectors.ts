@@ -1091,6 +1091,178 @@ const himalayas: Connector = {
   },
 };
 
+/* ------------------------------ Amazon Jobs (Public Search JSON) ------------------------------ */
+
+export function parseAmazonJobsResponse(payload: unknown): RawOpportunity[] {
+  const rows = asArray((payload as { jobs?: unknown[] } | null)?.jobs) as Record<string, unknown>[];
+  return rows
+    .filter((o) => str(o.job_path) && str(o.title))
+    .map((o) => {
+      const path = str(o.job_path);
+      const url = path.startsWith("http") ? path : `https://www.amazon.jobs${path.startsWith("/") ? "" : "/"}${path}`;
+      const rawCompany = str(o.company_name);
+      const company = !rawCompany || /^(amazon|aws|adci|asspl)/i.test(rawCompany) ? "Amazon" : `Amazon · ${rawCompany}`;
+      const desc = [o.description, o.basic_qualifications, o.preferred_qualifications].filter(Boolean).map(str).join("\n\n");
+      const loc = str(o.normalized_location) || str(o.location) || null;
+      const tags = [str(o.job_category), str(o.job_family), o.is_intern ? "Internship" : "", o.university_job ? "University" : ""].filter(Boolean);
+      return {
+        sourceId: str(o.id_icims) || str(o.id) || path,
+        url,
+        title: str(o.title),
+        company,
+        description: stripHtml(desc),
+        location: loc,
+        remote: /\bremote|virtual\b/i.test(`${loc ?? ""} ${str(o.title)}`),
+        employmentType: o.is_intern ? "internship" : str(o.job_schedule_type) || null,
+        tags,
+        postedAt: toDate(o.posted_date),
+      } satisfies RawOpportunity;
+    });
+}
+
+const amazonJobs: Connector = {
+  key: "amazon_jobs",
+  name: "Amazon & AWS Official Jobs Feed",
+  kind: "api",
+  homepage: "https://www.amazon.jobs/",
+  docsUrl: "https://www.amazon.jobs/robots.txt",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Amazon's public job search JSON feed (no API key required; robots.txt permits public career paths outside /*/internal).",
+  maxPages: 1,
+  configured: () => true,
+  async fetchPage() {
+    const urls = [
+      "https://www.amazon.jobs/en/search.json?result_limit=40&category[]=software-development&sort=recent",
+      "https://www.amazon.jobs/en/search.json?result_limit=25&base_query=software+intern&sort=recent",
+    ];
+    const results = await Promise.allSettled(urls.map((u) => getJson(u)));
+    const dedup = new Map<string, RawOpportunity>();
+    let fetched = 0;
+    let succeeded = 0;
+    let lastErr: unknown = null;
+
+    for (const res of results) {
+      if (res.status === "fulfilled") {
+        succeeded += 1;
+        const parsed = parseAmazonJobsResponse(res.value);
+        fetched += parsed.length;
+        for (const item of parsed) {
+          if (!dedup.has(item.sourceId)) dedup.set(item.sourceId, item);
+        }
+      } else {
+        lastErr = res.reason;
+      }
+    }
+
+    if (succeeded === 0 && lastErr) throw lastErr;
+    const items = pickPrioritizedRows([...dedup.values()], (r) => r.title, (r) => r.postedAt ?? null, 55);
+    return { items, hasMore: false, fetched };
+  },
+};
+
+/* ------------------------------ Oracle Cloud HCM (Candidate Experience REST API) ------------------------------ */
+
+const ORACLE_HCM_HOST = "https://eeho.fa.us2.oraclecloud.com";
+
+export function parseOracleRequisitionsResponse(payload: unknown): Record<string, unknown>[] {
+  const container = asArray((payload as { items?: unknown[] } | null)?.items)[0] as { requisitionList?: unknown[] } | undefined;
+  return asArray(container?.requisitionList) as Record<string, unknown>[];
+}
+
+export function mapOracleRequisitionToOpportunity(
+  summary: Record<string, unknown>,
+  detail?: Record<string, unknown>,
+): RawOpportunity {
+  const id = str(detail?.Id ?? summary.Id);
+  const workplace = str(detail?.WorkplaceType ?? summary.WorkplaceType);
+  const location = str(detail?.PrimaryLocation ?? summary.PrimaryLocation) || str(summary.PrimaryLocationCountry) || null;
+  const title = str(detail?.Title ?? summary.Title);
+  const descHtml = [
+    detail?.ExternalDescriptionStr,
+    detail?.ExternalQualificationsStr,
+    detail?.ExternalResponsibilitiesStr,
+    summary.ShortDescriptionStr,
+  ]
+    .filter(Boolean)
+    .map(str)
+    .join("\n\n");
+
+  return {
+    sourceId: id,
+    url: `${ORACLE_HCM_HOST}/hcmUI/CandidateExperience/en/sites/CX_45001/job/${encodeURIComponent(id)}`,
+    title,
+    company: "Oracle",
+    description: stripHtml(descHtml),
+    location,
+    remote: /\bremote\b/i.test(`${workplace} ${title}`),
+    employmentType: str(detail?.JobType) || str(detail?.RequisitionType) || null,
+    tags: [str(detail?.Category), str(detail?.JobFunction), workplace].filter(Boolean),
+    postedAt: toDate(detail?.ExternalPostedStartDate ?? summary.PostedDate),
+    deadline: toDate(detail?.ExternalPostedEndDate ?? summary.PostingEndDate),
+  };
+}
+
+const oracleCareers: Connector = {
+  key: "oracle_careers",
+  name: "Oracle Careers (Cloud HCM API)",
+  kind: "api",
+  homepage: `${ORACLE_HCM_HOST}/hcmUI/CandidateExperience/en/sites/CX_45001`,
+  docsUrl: "https://docs.oracle.com/en/cloud/saas/human-resources/",
+  authRequirement: "none",
+  requiredEnv: [],
+  permittedUseNote: "Oracle Cloud HCM documented public Candidate Experience REST API (recruitingCEJobRequisitions). No API key required.",
+  maxPages: 1,
+  configured: () => true,
+  async fetchPage() {
+    const urls = [
+      `${ORACLE_HCM_HOST}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=CX_45001,keyword=%22software%22,sortBy=POSTING_DATES_DESC,limit=30,offset=0`,
+      `${ORACLE_HCM_HOST}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=CX_45001,keyword=%22intern%22,sortBy=POSTING_DATES_DESC,limit=20,offset=0`,
+    ];
+    const results = await Promise.allSettled(urls.map((u) => getJson(u)));
+    const dedup = new Map<string, Record<string, unknown>>();
+    let fetched = 0;
+    let succeeded = 0;
+    let lastErr: unknown = null;
+
+    for (const res of results) {
+      if (res.status === "fulfilled") {
+        succeeded += 1;
+        const rows = parseOracleRequisitionsResponse(res.value);
+        fetched += rows.length;
+        for (const r of rows) {
+          const id = str(r.Id);
+          if (id && !dedup.has(id)) dedup.set(id, r);
+        }
+      } else {
+        lastErr = res.reason;
+      }
+    }
+
+    if (succeeded === 0 && lastErr) throw lastErr;
+
+    const selected = pickPrioritizedRows([...dedup.values()], (r) => str(r.Title), (r) => toDate(r.PostedDate), 20);
+    const details = await Promise.allSettled(
+      selected.map((summary) =>
+        getJson(
+          `${ORACLE_HCM_HOST}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder=ById;Id=%22${encodeURIComponent(str(summary.Id))}%22,siteNumber=CX_45001`,
+        ).then((payload) => {
+          const detail = asArray((payload as { items?: unknown[] } | null)?.items)[0] as Record<string, unknown> | undefined;
+          return { summary, detail };
+        }),
+      ),
+    );
+
+    const items = selected.map((summary, idx) => {
+      const settled = details[idx];
+      const detail = settled?.status === "fulfilled" ? settled.value.detail : undefined;
+      return mapOracleRequisitionToOpportunity(summary, detail);
+    });
+
+    return { items, hasMore: false, fetched };
+  },
+};
+
 /* ------------------------------ Generic RSS ------------------------------ */
 
 const rss: Connector = {
@@ -1139,6 +1311,8 @@ const rss: Connector = {
 
 export const CONNECTORS: Connector[] = [
   googleCareers,
+  amazonJobs,
+  oracleCareers,
   devglobaljobs,
   himalayas,
   arbeitnow,
