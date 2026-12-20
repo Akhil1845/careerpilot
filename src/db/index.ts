@@ -8,7 +8,8 @@ if (!rawUrl) {
   throw new Error("DATABASE_URL is required");
 }
 
-const databaseUrl = normalizeDatabaseUrl(rawUrl);
+const isServerless = Boolean(process.env.VERCEL);
+const databaseUrl = normalizeDatabaseUrl(rawUrl, { preferTransactionPooler: isServerless });
 
 const globalForDb = globalThis as typeof globalThis & {
   __arenaNextJsPostgresqlPool?: Pool;
@@ -18,10 +19,12 @@ export const pool =
   globalForDb.__arenaNextJsPostgresqlPool ??
   new Pool({
     connectionString: databaseUrl,
+    max: isServerless ? 2 : 5,
+    idleTimeoutMillis: isServerless ? 5_000 : 10_000,
+    connectionTimeoutMillis: 10_000,
+    allowExitOnIdle: true,
   });
 
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.__arenaNextJsPostgresqlPool = pool;
-}
+globalForDb.__arenaNextJsPostgresqlPool = pool;
 
 export const db = drizzle(pool);

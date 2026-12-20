@@ -200,6 +200,13 @@ async function main() {
   assert.equal(listAfterDel.status, 200);
   assert.equal(listAfterDel.json?.active?.id, id2);
 
+  // 6b. Dashboard + saved opportunities succeed concurrently without pool exhaustion
+  const [dash, savedList] = await Promise.all([req(jar, "/api/dashboard"), req(jar, "/api/opportunities/saved")]);
+  assert.equal(dash.status, 200, `Dashboard failed: ${dash.status} ${dash.text}`);
+  assert.equal(dash.json?.profile?.resumeUploaded, true);
+  assert.equal(typeof dash.json?.applications?.total, "number");
+  assert.equal(savedList.status, 200, `Saved list failed: ${savedList.status} ${savedList.text}`);
+
   // 7. Data export excludes passwordHash and includes profile/resumes
   const exp = await req(jar, "/api/students/export");
   assert.equal(exp.status, 200, `Export failed: ${exp.status} ${exp.text}`);

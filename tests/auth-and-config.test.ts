@@ -18,6 +18,10 @@ describe("normalizeDatabaseUrl", () => {
     const parsed = new URL(normalized);
     assert.equal(parsed.searchParams.get("sslmode"), "require");
     assert.equal(parsed.searchParams.get("uselibpqcompat"), "true");
+    assert.equal(parsed.port, "5432");
+
+    const pooled = new URL(normalizeDatabaseUrl(raw, { preferTransactionPooler: true }));
+    assert.equal(pooled.port, "6543");
   });
 
   it("preserves local postgresql URLs unchanged", () => {

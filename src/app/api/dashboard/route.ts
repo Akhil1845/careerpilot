@@ -18,7 +18,7 @@ export async function GET() {
     const profile = await ensureProfile(user.id);
     const skills = profile.technicalSkills ?? [];
 
-    const [oppCounts, appCounts, appsByStatus, matchCounts, bestRows, trackedDeadlines, closingSoon, recentNotifications, savedCount, resumeCountRows, domainRows, weeklyRows, lastSource, ai] = await Promise.all([
+    const [oppCounts, appsByStatus, matchCounts, bestRows, trackedDeadlines, closingSoon, recentNotifications, savedCount, resumeCountRows, domainRows, weeklyRows, lastSource, ai] = await Promise.all([
       db
         .select({
           total: sql<number>`count(*)::int`,
@@ -27,15 +27,6 @@ export async function GET() {
           internships: sql<number>`coalesce(sum(case when opportunity_type = 'internship' then 1 else 0 end), 0)::int`,
         })
         .from(opportunities),
-      db
-        .select({
-          total: sql<number>`count(*)::int`,
-          submitted: sql<number>`coalesce(sum(case when status in ('applied','assessment','interview','selected') then 1 else 0 end), 0)::int`,
-          selected: sql<number>`coalesce(sum(case when status = 'selected' then 1 else 0 end), 0)::int`,
-          rejected: sql<number>`coalesce(sum(case when status = 'rejected' then 1 else 0 end), 0)::int`,
-        })
-        .from(applications)
-        .where(eq(applications.userId, user.id)),
       db.select({ status: applications.status, count: sql<number>`count(*)::int` }).from(applications).where(eq(applications.userId, user.id)).groupBy(applications.status),
       db
         .select({
@@ -131,6 +122,14 @@ export async function GET() {
       return { day: key.slice(5), count: byDay.get(key) ?? 0 };
     });
 
+    const submittedStatuses = new Set(["applied", "assessment", "interview", "selected"]);
+    const appSummary = {
+      total: appsByStatus.reduce((sum, r) => sum + Number(r.count ?? 0), 0),
+      submitted: appsByStatus.reduce((sum, r) => sum + (submittedStatuses.has(r.status) ? Number(r.count ?? 0) : 0), 0),
+      selected: appsByStatus.find((r) => r.status === "selected")?.count ?? 0,
+      rejected: appsByStatus.find((r) => r.status === "rejected")?.count ?? 0,
+    };
+
     return ok({
       profile: {
         completion: computeCompletion(profile),
@@ -141,7 +140,7 @@ export async function GET() {
       },
       opportunities: oppCounts[0],
       matches: matchCounts[0],
-      applications: { ...appCounts[0], byStatus: appsByStatus, saved: savedCount[0]?.c ?? 0 },
+      applications: { ...appSummary, byStatus: appsByStatus, saved: savedCount[0]?.c ?? 0 },
       bestMatches: bestRows.map((r) => ({
         id: r.o.id,
         title: r.o.title,
