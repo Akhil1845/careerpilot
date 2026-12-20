@@ -207,6 +207,34 @@ async function main() {
   assert.equal(typeof dash.json?.applications?.total, "number");
   assert.equal(savedList.status, 200, `Saved list failed: ${savedList.status} ${savedList.text}`);
 
+  // 6c. Notification removal & Aptitude/Mock Test generate/submit/delete
+  const clearReadNotifs = await req(jar, "/api/notifications?scope=read", { method: "DELETE" });
+  assert.equal(clearReadNotifs.status, 200, `Clear read notifications failed: ${clearReadNotifs.status} ${clearReadNotifs.text}`);
+  const badNotifDel = await req(jar, "/api/notifications/9999999", { method: "DELETE" });
+  assert.equal(badNotifDel.status, 404);
+
+  const genTest = await req(jar, "/api/assessments/generate", {
+    method: "POST",
+    body: JSON.stringify({ category: "mixed", difficulty: "mixed", count: 5, durationMinutes: 10 }),
+  });
+  assert.equal(genTest.status, 201, `Assessment generate failed: ${genTest.status} ${genTest.text}`);
+  assert.equal(genTest.json?.questions?.length, 5);
+  assert.equal(genTest.json?.questions?.[0]?.correctIndex, undefined);
+  const attemptId = genTest.json?.attempt?.id;
+  assert.ok(Number.isInteger(attemptId));
+
+  const submitAnswers = {};
+  for (const q of genTest.json.questions) submitAnswers[q.id] = 0;
+  const subTest = await req(jar, `/api/assessments/${attemptId}/submit`, {
+    method: "POST",
+    body: JSON.stringify({ answers: submitAnswers }),
+  });
+  assert.equal(subTest.status, 200, `Assessment submit failed: ${subTest.status} ${subTest.text}`);
+  assert.equal(subTest.json?.graded?.totalQuestions, 5);
+
+  const delTest = await req(jar, `/api/assessments/${attemptId}`, { method: "DELETE" });
+  assert.equal(delTest.status, 200);
+
   // 7. Data export excludes passwordHash and includes profile/resumes
   const exp = await req(jar, "/api/students/export");
   assert.equal(exp.status, 200, `Export failed: ${exp.status} ${exp.text}`);

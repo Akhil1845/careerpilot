@@ -465,9 +465,46 @@ export const rateLimits = pgTable("rate_limits", {
   resetAt: timestamp("reset_at", { withTimezone: true }).notNull(),
 });
 
+export type AssessmentQuestionStored = {
+  id: string;
+  category: "quant" | "logical" | "coding" | "core_cs";
+  topic: string;
+  difficulty: "easy" | "medium" | "hard";
+  prompt: string;
+  code?: string;
+  options: [string, string, string, string];
+  correctIndex: number;
+  explanation: string;
+};
+
+export const assessmentAttempts = pgTable(
+  "assessment_attempts",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    category: varchar("category", { length: 30 }).notNull(),
+    difficulty: varchar("difficulty", { length: 20 }).notNull(),
+    title: varchar("title", { length: 180 }).notNull(),
+    status: varchar("status", { length: 24 }).notNull().default("in_progress"),
+    totalQuestions: integer("total_questions").notNull().default(10),
+    durationMinutes: integer("duration_minutes").notNull().default(15),
+    questionsJson: jsonb("questions_json").$type<AssessmentQuestionStored[]>().notNull().default([]),
+    answersJson: jsonb("answers_json").$type<Record<string, number>>().notNull().default({}),
+    correctCount: integer("correct_count").notNull().default(0),
+    score: integer("score").notNull().default(0),
+    topicStats: jsonb("topic_stats").$type<{ topic: string; correct: number; total: number; accuracy: number }[]>().notNull().default([]),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [index("assessment_attempts_user_idx").on(t.userId, t.startedAt)],
+);
+
 export type User = typeof users.$inferSelect;
 export type StudentProfile = typeof studentProfiles.$inferSelect;
 export type Opportunity = typeof opportunities.$inferSelect;
 export type OpportunityMatch = typeof opportunityMatches.$inferSelect;
 export type Application = typeof applications.$inferSelect;
 export type Source = typeof sources.$inferSelect;
+export type AssessmentAttempt = typeof assessmentAttempts.$inferSelect;

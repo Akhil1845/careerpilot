@@ -10,6 +10,7 @@ import {
   Bot,
   Briefcase,
   Building2,
+  ClipboardCheck,
   ClipboardList,
   FileText,
   GraduationCap,
@@ -53,6 +54,7 @@ const SECTIONS: { title: string; items: (unread: number, isAdmin: boolean) => Na
     items: () => [
       { href: "/skills", label: "Skill Gap Analyzer", icon: <Target size={17} /> },
       { href: "/roadmap", label: "Learning Roadmap", icon: <Route size={17} /> },
+      { href: "/assessments", label: "Aptitude & Tests", icon: <ClipboardCheck size={17} /> },
       { href: "/interview", label: "Interview Preparation", icon: <GraduationCap size={17} /> },
       { href: "/resume", label: "Resume Manager", icon: <FileText size={17} /> },
     ],
