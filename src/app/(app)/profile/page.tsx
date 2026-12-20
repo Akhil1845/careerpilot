@@ -101,7 +101,7 @@ export default function ProfilePage() {
     }
     setSaving(true);
     try {
-      const res = await api.put<{ profile: Profile; matchesUpdated?: number }>("/api/students/profile", {
+      const res = await api.put<{ profile: Profile; matchesUpdated?: number; requiredCompletion?: number; discoveryUnlocked?: boolean }>("/api/students/profile", {
         fullName,
         phone: form.phone ?? "",
         college: form.college ?? "",
@@ -131,8 +131,12 @@ export default function ProfilePage() {
       setSavedProjectsSnapshot(res.profile.projects);
       setEditingProjects([]);
       setRawText({});
+      const minReq = res.requiredCompletion ?? 50;
+      const unlocked = res.discoveryUnlocked ?? res.profile.completion >= minReq;
       push(
-        `Profile saved — ${res.profile.completion}% complete${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`,
+        unlocked
+          ? `Profile saved — ${res.profile.completion}% complete · Job discovery unlocked${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`
+          : `Profile saved — ${res.profile.completion}% complete. Reach ${minReq}% to unlock job discovery & matching.`,
         "success",
       );
       refetch();
@@ -150,7 +154,7 @@ export default function ProfilePage() {
     try {
       const blankDrafts = typeof loadingKey === "number" ? nextProjects.filter((proj, idx) => idx !== loadingKey && !proj.title.trim()) : nextProjects.filter((proj) => !proj.title.trim());
       const toPersist = nextProjects.filter((proj) => proj.title.trim().length > 0);
-      const res = await api.put<{ profile: Profile; matchesUpdated?: number }>("/api/students/profile", { projects: toPersist });
+      const res = await api.put<{ profile: Profile; matchesUpdated?: number; requiredCompletion?: number; discoveryUnlocked?: boolean }>("/api/students/profile", { projects: toPersist });
       setSavedProjectsSnapshot(res.profile.projects);
       setDraft((prev) => {
         const base = prev ?? data?.profile;
@@ -215,6 +219,12 @@ export default function ProfilePage() {
           </>
         }
       />
+
+      {form.completion < 50 ? (
+        <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-[13px] leading-relaxed text-amber-950">
+          <strong>Profile {form.completion}% complete (50% minimum required).</strong> Add your technical skills, education, projects, or target role and click <strong>Save profile</strong> to unlock job discovery and matching.
+        </div>
+      ) : null}
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { ArrowUpRight, Filter, Radar, RefreshCw, Search, X } from "lucide-react";
 import { Badge, Button, Card, EmptyState, ErrorState, Input, PageHeader, Select, Skeleton, useToast } from "@/components/ui";
@@ -7,7 +8,17 @@ import { OpportunityCard, type OpportunityCardItem } from "@/components/opportun
 import { api, fmtRelative, useApi } from "@/lib/client";
 import { safeHttpUrl } from "@/lib/url";
 
-type ListResponse = { items: OpportunityCardItem[]; total: number; page: number; limit: number; lastSourceSuccessAt: string | null };
+type ListResponse = {
+  items: OpportunityCardItem[];
+  total: number;
+  page: number;
+  limit: number;
+  lastSourceSuccessAt: string | null;
+  profileLocked?: boolean;
+  completion?: number;
+  requiredCompletion?: number;
+  missingFields?: string[];
+};
 type SourcesResponse = {
   sources: {
     key: string;
@@ -137,6 +148,7 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
 
   const items = data?.items ?? [];
   const total = data?.total ?? data?.count ?? items.length;
+  const profileLocked = Boolean(data?.profileLocked);
 
   const titles = {
     internships: { title: "Internship Discovery", subtitle: "Live internship listings pulled from public sources, verified and scored against your profile. Nothing here is hardcoded." },
@@ -150,15 +162,53 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
         title={titles.title}
         subtitle={titles.subtitle}
         actions={
-          <Button onClick={discover} loading={discovering} icon={<Radar size={16} />}>
-            Run discovery now
-          </Button>
+          profileLocked ? (
+            <Link href="/profile" className="rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white hover:bg-brand-dark">
+              Complete profile ({data?.completion ?? 0}% / {data?.requiredCompletion ?? 50}%)
+            </Link>
+          ) : (
+            <Button onClick={discover} loading={discovering} icon={<Radar size={16} />}>
+              Run discovery now
+            </Button>
+          )
         }
       />
 
-      <SourceStrip />
+      {profileLocked ? (
+        <Card className="mb-5 border-amber-200 bg-amber-50/70">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="warning">
+                  Profile {data?.completion ?? 0}% / {data?.requiredCompletion ?? 50}% required
+                </Badge>
+                <span className="text-[12px] font-medium text-amber-900">Job discovery &amp; matching locked</span>
+              </div>
+              <h2 className="text-[16px] font-semibold text-ink">
+                Complete at least {data?.requiredCompletion ?? 50}% of your profile to unlock job discovery
+              </h2>
+              <p className="text-[13px] leading-relaxed text-slate-600">
+                To ensure accurate matching, the agent does not fetch or match jobs until your profile reaches {data?.requiredCompletion ?? 50}%.
+                {data?.missingFields?.length ? ` Missing: ${data.missingFields.slice(0, 6).join(", ")}.` : ""}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <Link href="/profile" className="rounded-xl bg-brand px-4 py-2.5 text-[13px] font-medium text-white hover:bg-brand-dark">
+                Complete profile
+              </Link>
+              <Link href="/resume" className="rounded-xl border border-line bg-white px-4 py-2.5 text-[13px] font-medium text-ink hover:bg-surface-2">
+                Upload resume
+              </Link>
+            </div>
+          </div>
+        </Card>
+      ) : null}
 
-      <Card className="mb-5">
+      {!profileLocked ? (
+        <>
+          <SourceStrip />
+
+          <Card className="mb-5">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[200px] flex-1">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -253,7 +303,7 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
         </div>
       ) : null}
 
-      {!loading && !error && items.length === 0 ? (
+      {!profileLocked && !loading && !error && items.length === 0 ? (
         <EmptyState
           icon={<Radar size={18} />}
           title="No listings match yet"
@@ -270,7 +320,7 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
         />
       ) : null}
 
-      {items.length > 0 ? (
+      {!profileLocked && items.length > 0 ? (
         <>
           <div className="mb-3 flex items-center justify-between text-[12.5px] text-muted">
             <span>
@@ -294,6 +344,8 @@ export function OpportunityExplorer({ mode }: { mode: "internships" | "jobs" | "
               </Button>
             </div>
           ) : null}
+        </>
+      ) : null}
         </>
       ) : null}
     </div>

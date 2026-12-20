@@ -9,6 +9,7 @@ import { buildRoadmap } from "@/lib/agents/career";
 import { computeSkillGap } from "@/lib/agents/career";
 import { computeMatch } from "@/lib/agents/matching";
 import { aiStatus, completeText } from "@/lib/ai/provider";
+import { profileCompletionGate } from "@/lib/profile";
 
 export type ChatCard = {
   kind: "opportunity" | "skill" | "info" | "action";
@@ -124,6 +125,8 @@ export async function careerChat(user: SessionUser, messageIn: string): Promise<
   let provider = "deterministic";
 
   const { profile, resume } = await context(user.id);
+  const gate = profileCompletionGate(profile);
+  const profileLocked = user.role !== "admin" && !gate.allowed;
   const skills = profile?.technicalSkills ?? [];
 
   const oppIdMatch = message.match(/(?:opportunity|listing)\s*#?(\d+)/i) ?? message.match(/\/opportunities\/(\d+)/);
@@ -211,77 +214,89 @@ export async function careerChat(user: SessionUser, messageIn: string): Promise<
     }
   } else if (/\b(why|explain|suitable|recommend(ed)? for me|match(es)?)\b/.test(lower) && (/\b(this|why|match|suitable|recommend)\b/.test(lower))) {
     tools.push("matching_agent");
-    const rows = await db
-      .select({ o: opportunities, m: opportunityMatches })
-      .from(opportunityMatches)
-      .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
-      .where(
-        requestedOppId
-          ? and(eq(opportunityMatches.userId, user.id), eq(opportunityMatches.opportunityId, requestedOppId))
-          : and(eq(opportunityMatches.userId, user.id), eq(opportunities.isActive, true)),
-      )
-      .orderBy(desc(opportunityMatches.score))
-      .limit(3);
-    if (rows.length === 0) {
-      reply = "No stored matches exist yet. Run a discovery refresh and matching recalculation from the dashboard, then ask again.";
-      cards.push({ kind: "action", title: "Open dashboard", href: "/dashboard" });
+    if (profileLocked) {
+      reply = `Your profile is currently ${gate.completion}% complete. Complete at least ${gate.required}% of your profile (missing: ${gate.missingFields.slice(0, 4).join(", ") || "profile details"}) before CareerPilot fetches or matches opportunities for you.`;
+      cards.push({ kind: "action", title: "Complete My Profile", href: "/profile" });
+      cards.push({ kind: "action", title: "Upload Resume", href: "/resume" });
     } else {
-      const r = rows[0]!;
-      reply = r.m.explanation;
-      for (const row of rows) {
-        cards.push({ kind: "opportunity", title: `${Math.round(row.m.score)}% · ${row.o.title}`, subtitle: describeOpportunity(row.o), href: `/opportunities/${row.o.id}`, externalUrl: row.o.externalUrl });
+      const rows = await db
+        .select({ o: opportunities, m: opportunityMatches })
+        .from(opportunityMatches)
+        .innerJoin(opportunities, eq(opportunities.id, opportunityMatches.opportunityId))
+        .where(
+          requestedOppId
+            ? and(eq(opportunityMatches.userId, user.id), eq(opportunityMatches.opportunityId, requestedOppId))
+            : and(eq(opportunityMatches.userId, user.id), eq(opportunities.isActive, true)),
+        )
+        .orderBy(desc(opportunityMatches.score))
+        .limit(3);
+      if (rows.length === 0) {
+        reply = "No stored matches exist yet. Run a discovery refresh and matching recalculation from the dashboard, then ask again.";
+        cards.push({ kind: "action", title: "Open dashboard", href: "/dashboard" });
+      } else {
+        const r = rows[0]!;
+        reply = r.m.explanation;
+        for (const row of rows) {
+          cards.push({ kind: "opportunity", title: `${Math.round(row.m.score)}% · ${row.o.title}`, subtitle: describeOpportunity(row.o), href: `/opportunities/${row.o.id}`, externalUrl: row.o.externalUrl });
+        }
       }
     }
   } else if (/\b(find|show|search|list|any|get|suggest|recommend)\b/.test(lower) || /\b(internships?|jobs?|openings|roles)\b/.test(lower)) {
     tools.push("search_opportunities");
-    const filters = parseFilters(message);
-    let rows = await searchOpportunities(filters, user.id);
-    const relaxed: string[] = [];
-    if (rows.length === 0) {
-      // Nothing matched exactly: relax filters one at a time and disclose what was dropped.
-      const steps: { label: string; apply: (f: Filters) => Filters }[] = [
-        { label: "location / work-mode", apply: (f) => ({ ...f, location: null, remoteOnly: false }) },
-        { label: "deadline window", apply: (f) => ({ ...f, closingSoon: false }) },
-        { label: "domain", apply: (f) => ({ ...f, domain: null }) },
-        { label: "compensation filter", apply: (f) => ({ ...f, hasCompensation: false }) },
-        { label: "skill keywords", apply: (f) => ({ ...f, skills: [] }) },
-        { label: "internship/job type", apply: (f) => ({ ...f, type: null }) },
-      ];
-      let working: Filters = { ...filters };
-      for (const step of steps) {
-        const next = step.apply(working);
-        if (JSON.stringify(next) === JSON.stringify(working)) continue;
-        working = next;
-        rows = await searchOpportunities(working, user.id);
-        if (rows.length > 0) {
-          relaxed.push(step.label);
-          break;
+    if (profileLocked) {
+      reply = `Your profile is currently ${gate.completion}% complete. Complete at least ${gate.required}% of your profile (missing: ${gate.missingFields.slice(0, 4).join(", ") || "profile details"}) before CareerPilot fetches live internships or jobs for you.`;
+      cards.push({ kind: "action", title: "Complete My Profile", href: "/profile" });
+      cards.push({ kind: "action", title: "Upload Resume", href: "/resume" });
+    } else {
+      const filters = parseFilters(message);
+      let rows = await searchOpportunities(filters, user.id);
+      const relaxed: string[] = [];
+      if (rows.length === 0) {
+        // Nothing matched exactly: relax filters one at a time and disclose what was dropped.
+        const steps: { label: string; apply: (f: Filters) => Filters }[] = [
+          { label: "location / work-mode", apply: (f) => ({ ...f, location: null, remoteOnly: false }) },
+          { label: "deadline window", apply: (f) => ({ ...f, closingSoon: false }) },
+          { label: "domain", apply: (f) => ({ ...f, domain: null }) },
+          { label: "compensation filter", apply: (f) => ({ ...f, hasCompensation: false }) },
+          { label: "skill keywords", apply: (f) => ({ ...f, skills: [] }) },
+          { label: "internship/job type", apply: (f) => ({ ...f, type: null }) },
+        ];
+        let working: Filters = { ...filters };
+        for (const step of steps) {
+          const next = step.apply(working);
+          if (JSON.stringify(next) === JSON.stringify(working)) continue;
+          working = next;
+          rows = await searchOpportunities(working, user.id);
+          if (rows.length > 0) {
+            relaxed.push(step.label);
+            break;
+          }
         }
       }
-    }
-    if (rows.length === 0) {
-      reply = "No live listings match that request right now. Try removing the location or skill filter, or trigger a discovery refresh on the Internship Discovery page to pull fresh listings from the connected sources.";
-      cards.push({ kind: "action", title: "Open Internship Discovery", href: "/internships" });
-    } else {
-      const scope: string[] = [];
-      if (filters.type) scope.push(filters.type === "internship" ? "internships" : "jobs");
-      if (filters.location) scope.push(`in ${filters.location}`);
-      if (filters.remoteOnly) scope.push("remote");
-      if (filters.hasCompensation) scope.push("with listed compensation");
-      if (filters.closingSoon) scope.push("closing within 7 days");
-      if (filters.skills.length) scope.push(`mentioning ${filters.skills.slice(0, 4).join(", ")}`);
-      reply = `I found ${rows.length} live listing(s)${scope.length ? ` matching ${scope.join(", ")}` : ""}.${relaxed.length > 0 ? ` Nothing matched all of your filters exactly, so I removed the ${relaxed.join(", ")} filter first — these are the closest live listings.` : ""} Each link opens the original posting; match scores are shown when they have been computed for your profile.`;
-      for (const r of rows) {
-        cards.push({
-          kind: "opportunity",
-          title: r.o.title,
-          subtitle: `${r.o.company || "Company not stated"} · ${describeOpportunity(r.o)}${r.score != null ? ` · ${Math.round(r.score)}% match` : ""}`,
-          href: `/opportunities/${r.o.id}`,
-          externalUrl: r.o.externalUrl,
-          meta: { opportunityId: r.o.id, requiredSkills: r.o.requiredSkills.slice(0, 8) },
-        });
+      if (rows.length === 0) {
+        reply = "No live listings match that request right now. Try removing the location or skill filter, or trigger a discovery refresh on the Internship Discovery page to pull fresh listings from the connected sources.";
+        cards.push({ kind: "action", title: "Open Internship Discovery", href: "/internships" });
+      } else {
+        const scope: string[] = [];
+        if (filters.type) scope.push(filters.type === "internship" ? "internships" : "jobs");
+        if (filters.location) scope.push(`in ${filters.location}`);
+        if (filters.remoteOnly) scope.push("remote");
+        if (filters.hasCompensation) scope.push("with listed compensation");
+        if (filters.closingSoon) scope.push("closing within 7 days");
+        if (filters.skills.length) scope.push(`mentioning ${filters.skills.slice(0, 4).join(", ")}`);
+        reply = `I found ${rows.length} live listing(s)${scope.length ? ` matching ${scope.join(", ")}` : ""}.${relaxed.length > 0 ? ` Nothing matched all of your filters exactly, so I removed the ${relaxed.join(", ")} filter first — these are the closest live listings.` : ""} Each link opens the original posting; match scores are shown when they have been computed for your profile.`;
+        for (const r of rows) {
+          cards.push({
+            kind: "opportunity",
+            title: r.o.title,
+            subtitle: `${r.o.company || "Company not stated"} · ${describeOpportunity(r.o)}${r.score != null ? ` · ${Math.round(r.score)}% match` : ""}`,
+            href: `/opportunities/${r.o.id}`,
+            externalUrl: r.o.externalUrl,
+            meta: { opportunityId: r.o.id, requiredSkills: r.o.requiredSkills.slice(0, 8) },
+          });
+        }
+        cards.push({ kind: "action", title: "Open full discovery", href: filters.type === "job" ? "/jobs" : "/internships" });
       }
-      cards.push({ kind: "action", title: "Open full discovery", href: filters.type === "job" ? "/jobs" : "/internships" });
     }
   } else {
     reply = "I can help with live internship discovery, explaining why a listing matches your profile, skill-gap analysis, resume feedback, cover letters and interview preparation. Everything I show comes from your profile and the listings stored in CareerPilot. Try: \"find Java internships in Hyderabad\", \"which internships match my profile\", \"what skills am I missing\" or \"prepare a cover letter\".";

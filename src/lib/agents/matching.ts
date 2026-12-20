@@ -3,6 +3,7 @@ import { and, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { opportunities, opportunityMatches, preferences, studentProfiles, type Opportunity, type StudentProfile } from "@/db/schema";
 import { normalizeWeights, type MatchWeights } from "@/lib/weights";
+import { MIN_DISCOVERY_COMPLETION, profileCompletionGate } from "@/lib/profile";
 import { DOMAIN_LABELS, ROLES, isTechnicalSkill } from "@/lib/skills";
 import { withAgentRun } from "@/lib/agents/run";
 
@@ -280,6 +281,11 @@ export async function recomputeMatchesForUser(userId: number, opts: { limit?: nu
   const profileRows = await db.select().from(studentProfiles).where(eq(studentProfiles.userId, userId)).limit(1);
   const profile = profileRows[0];
   if (!profile) return 0;
+  const gate = profileCompletionGate(profile);
+  if (!gate.allowed) {
+    await db.delete(opportunityMatches).where(eq(opportunityMatches.userId, userId));
+    return 0;
+  }
   const prefRows = await db.select().from(preferences).where(eq(preferences.userId, userId)).limit(1);
   const weights = prefRows[0]?.matchWeights ?? null;
   const now = new Date();
@@ -343,13 +349,22 @@ export async function recomputeMatchesForUser(userId: number, opts: { limit?: nu
 export async function runMatchingAgent(userId: number, opts: { triggeredBy?: string } = {}) {
   const { result } = await withAgentRun("internship_matching", { triggeredBy: opts.triggeredBy ?? "system", userId }, async (log) => {
     const count = await recomputeMatchesForUser(userId, { triggeredBy: opts.triggeredBy });
-    log(`Recomputed matches for user #${userId}: ${count} opportunity match(es) stored above the 30% threshold.`, { userId, count });
+    log(
+      count === 0
+        ? `Skipped or found 0 matches for user #${userId} (minimum ${MIN_DISCOVERY_COMPLETION}% profile completion required).`
+        : `Recomputed matches for user #${userId}: ${count} opportunity match(es) stored above the 30% threshold.`,
+      { userId, count },
+    );
     return count;
   });
   return result;
 }
 
 export async function getMatchFor(userId: number, opportunityId: number): Promise<Recommendation | null> {
+  const profileRows = await db.select().from(studentProfiles).where(eq(studentProfiles.userId, userId)).limit(1);
+  const profile = profileRows[0];
+  if (!profile || !profileCompletionGate(profile).allowed) return null;
+
   const rows = await db
     .select({ m: opportunityMatches, o: opportunities })
     .from(opportunityMatches)
@@ -371,10 +386,9 @@ export async function getMatchFor(userId: number, opportunityId: number): Promis
       opportunity: row.o,
     };
   }
-  const profileRows = await db.select().from(studentProfiles).where(eq(studentProfiles.userId, userId)).limit(1);
   const oppRows = await db.select().from(opportunities).where(eq(opportunities.id, opportunityId)).limit(1);
-  if (!profileRows[0] || !oppRows[0]) return null;
-  const m = computeMatch(profileRows[0], oppRows[0], null);
+  if (!oppRows[0]) return null;
+  const m = computeMatch(profile, oppRows[0], null);
   return { ...m, opportunity: oppRows[0] };
 }
 

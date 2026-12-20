@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { applications, notifications, opportunities, opportunityMatches, resumes, savedOpportunities, sources, studentProfiles } from "@/db/schema";
 import { ensureProfile, getSessionUser } from "@/lib/auth";
 import { fail, ok, serverError } from "@/lib/http";
-import { computeCompletion, missingProfileFields } from "@/lib/profile";
+import { MIN_DISCOVERY_COMPLETION, computeCompletion, missingProfileFields, profileCompletionGate } from "@/lib/profile";
 import { computeSkillGap, roleKeyFromTitle } from "@/lib/agents/career";
 import { DOMAIN_LABELS, SKILL_BY_KEY } from "@/lib/skills";
 import { aiStatus } from "@/lib/ai/provider";
@@ -16,6 +16,8 @@ export async function GET() {
   if (!user) return fail("Authentication required.", 401);
   try {
     const profile = await ensureProfile(user.id);
+    const gate = profileCompletionGate(profile);
+    const profileLocked = user.role !== "admin" && !gate.allowed;
     const skills = profile.technicalSkills ?? [];
 
     const [oppCounts, appsByStatus, matchCounts, bestRows, trackedDeadlines, closingSoon, recentNotifications, savedCount, resumeCountRows, domainRows, weeklyRows, lastSource, ai] = await Promise.all([
@@ -137,33 +139,37 @@ export async function GET() {
         skillsDetected: skills,
         targetRole: profile.targetRole,
         resumeUploaded: (resumeCountRows[0]?.c ?? 0) > 0,
+        profileLocked,
+        requiredCompletion: MIN_DISCOVERY_COMPLETION,
       },
-      opportunities: oppCounts[0],
-      matches: matchCounts[0],
+      opportunities: profileLocked ? { total: 0, active: 0, newToday: 0, internships: 0 } : oppCounts[0],
+      matches: profileLocked ? { total: 0, high: 0, eligible: 0, eligibleInternships: 0 } : matchCounts[0],
       applications: { ...appSummary, byStatus: appsByStatus, saved: savedCount[0]?.c ?? 0 },
-      bestMatches: bestRows.map((r) => ({
-        id: r.o.id,
-        title: r.o.title,
-        company: r.o.company,
-        opportunityType: r.o.opportunityType,
-        location: r.o.location,
-        remoteType: r.o.remoteType,
-        score: Math.round(r.m.score),
-        eligibility: r.m.eligibility,
-        skillsMatched: r.m.skillsMatched.slice(0, 5),
-        skillsMissing: r.m.skillsMissing.slice(0, 5),
-        sourceName: r.o.sourceName,
-        externalUrl: r.o.externalUrl,
-      })),
+      bestMatches: profileLocked
+        ? []
+        : bestRows.map((r) => ({
+            id: r.o.id,
+            title: r.o.title,
+            company: r.o.company,
+            opportunityType: r.o.opportunityType,
+            location: r.o.location,
+            remoteType: r.o.remoteType,
+            score: Math.round(r.m.score),
+            eligibility: r.m.eligibility,
+            skillsMatched: r.m.skillsMatched.slice(0, 5),
+            skillsMissing: r.m.skillsMissing.slice(0, 5),
+            sourceName: r.o.sourceName,
+            externalUrl: r.o.externalUrl,
+          })),
       deadlines: trackedDeadlines.map((r) => ({ id: r.o.id, applicationId: r.a.id, title: r.o.title, company: r.o.company, deadline: r.o.deadline, status: r.a.status })),
-      closingSoonCount: closingSoon[0]?.c ?? 0,
+      closingSoonCount: profileLocked ? 0 : (closingSoon[0]?.c ?? 0),
       notifications: recentNotifications,
       skillGap: { readiness: gap.readiness, targetRole: gap.targetRole, gaps: gap.gaps.slice(0, 5).map((g) => ({ skill: g.skill, importance: g.importance })) },
       charts: {
         applicationsByStatus: appsByStatus,
-        matchesByDomain: domainRows.map((d) => ({ domain: DOMAIN_LABELS[d.domain ?? "other"] ?? d.domain ?? "Other", count: d.count, avgScore: d.avgScore })),
+        matchesByDomain: profileLocked ? [] : domainRows.map((d) => ({ domain: DOMAIN_LABELS[d.domain ?? "other"] ?? d.domain ?? "Other", count: d.count, avgScore: d.avgScore })),
         skillDistribution: [...categoryCounts.entries()].map(([category, count]) => ({ category, count })),
-        weeklyDiscovery,
+        weeklyDiscovery: profileLocked ? [] : weeklyDiscovery,
       },
       contests,
       contestsError,

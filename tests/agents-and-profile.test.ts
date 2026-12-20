@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { computeCompletion } from "../src/lib/profile.ts";
+import { MIN_DISCOVERY_COMPLETION, computeCompletion, profileCompletionGate } from "../src/lib/profile.ts";
 import { computeMatch, degreesCompatible } from "../src/lib/agents/matching.ts";
 import { analyseListing, verifyOne } from "../src/lib/agents/verification.ts";
 import { isRelevant, normalizeOpportunity } from "../src/lib/agents/discovery.ts";
@@ -99,6 +99,23 @@ describe("profile completion", () => {
     const score = computeCompletion(makeProfile());
     assert.ok(score > 60 && score <= 100);
     assert.equal(computeCompletion({}), 0);
+  });
+
+  it("enforces the 50% minimum profile completion gate before discovery/matching", () => {
+    assert.equal(MIN_DISCOVERY_COMPLETION, 50);
+    const emptyGate = profileCompletionGate({});
+    assert.equal(emptyGate.allowed, false);
+    assert.equal(emptyGate.completion, 0);
+    assert.equal(emptyGate.remaining, 50);
+    assert.ok(emptyGate.missingFields.length > 0);
+
+    const partialGate = profileCompletionGate({ college: "ABC Institute", degree: "B.Tech", technicalSkills: ["Java", "Python", "SQL"] });
+    assert.equal(partialGate.allowed, false);
+    assert.ok(partialGate.completion < 50);
+
+    const readyGate = profileCompletionGate(makeProfile());
+    assert.equal(readyGate.allowed, true);
+    assert.equal(readyGate.remaining, 0);
   });
 });
 

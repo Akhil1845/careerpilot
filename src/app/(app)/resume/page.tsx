@@ -90,7 +90,7 @@ export default function ResumePage() {
     if (!current) return;
     setBusy("apply");
     try {
-      const res = await api.post<{ matchesUpdated?: number }>("/api/students/resume/apply", {
+      const res = await api.post<{ profile?: { completion?: number }; matchesUpdated?: number; requiredCompletion?: number; discoveryUnlocked?: boolean }>("/api/students/resume/apply", {
         resumeId: currentId ?? undefined,
         ...(apply.skills ? { technicalSkills: current.skills.technical, softSkills: current.skills.soft } : {}),
         ...(apply.education ? { education: current.education } : {}),
@@ -99,8 +99,13 @@ export default function ResumePage() {
         ...(apply.experience ? { experience: current.experience.map((e) => ({ company: e.company || "Not stated", role: e.role, period: e.period })) } : {}),
         ...(apply.links ? { githubUrl: current.contact.github, linkedinUrl: current.contact.linkedin, leetcodeUrl: current.contact.leetcode } : {}),
       });
+      const completion = res.profile?.completion ?? 0;
+      const minReq = res.requiredCompletion ?? 50;
+      const unlocked = res.discoveryUnlocked ?? completion >= minReq;
       push(
-        `Selected resume data applied to your profile${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`,
+        unlocked
+          ? `Resume applied (${completion}% complete · job discovery unlocked)${typeof res.matchesUpdated === "number" ? ` · ${res.matchesUpdated} match(es) updated` : ""}.`
+          : `Resume applied (${completion}% complete). Complete your profile to at least ${minReq}% to unlock job discovery.`,
         "success",
       );
     } catch (e) {

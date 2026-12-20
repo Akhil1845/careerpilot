@@ -65,6 +65,19 @@ export function missingProfileFields(profile: Partial<StudentProfile>): string[]
   );
 }
 
+export const MIN_DISCOVERY_COMPLETION = 50;
+
+export function profileCompletionGate(profile: Partial<StudentProfile> | null | undefined, min = MIN_DISCOVERY_COMPLETION) {
+  const completion = profile ? computeCompletion(profile) : 0;
+  return {
+    allowed: completion >= min,
+    completion,
+    required: min,
+    remaining: Math.max(0, min - completion),
+    missingFields: profile ? missingProfileFields(profile) : missingProfileFields({}),
+  };
+}
+
 export function cleanStringList(value: string[] | undefined, max = 60): string[] {
   if (!value) return [];
   const out = new Set<string>();

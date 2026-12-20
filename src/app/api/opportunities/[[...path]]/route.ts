@@ -3,6 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, isNotNull, lte, ne, or, sql, type S
 import { db } from "@/db";
 import { applications, applicationEvents, opportunities, opportunityMatches, savedOpportunities, sources } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
+import { MIN_DISCOVERY_COMPLETION, profileCompletionGate } from "@/lib/profile";
 import { checkRateLimit, clientIp, fail, ok, parseBoundedInt, parseJson, serverError, tooMany } from "@/lib/http";
 import { discoverOpportunities } from "@/lib/agents/discovery";
 import { verifyOpportunities } from "@/lib/agents/verification";
@@ -62,6 +63,21 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
       const sort = url.searchParams.get("sort") ?? "recent";
       const limit = parseBoundedInt(url.searchParams.get("limit"), 24, 1, 60);
       const page = parseBoundedInt(url.searchParams.get("page"), 1, 1, 500);
+      const profile = user.role === "admin" ? null : await ensureProfile(user.id);
+      const gate = profile ? profileCompletionGate(profile) : { allowed: true, completion: 100, required: MIN_DISCOVERY_COMPLETION, remaining: 0, missingFields: [] };
+      if (!gate.allowed) {
+        return ok({
+          items: [],
+          total: 0,
+          page,
+          limit,
+          lastSourceSuccessAt: null,
+          profileLocked: true,
+          completion: gate.completion,
+          requiredCompletion: gate.required,
+          missingFields: gate.missingFields,
+        });
+      }
       const conds = buildFilterConditions(url, { allowExpiredFilter: true });
 
       const orderBy =
@@ -108,6 +124,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
         page,
         limit,
         lastSourceSuccessAt: lastScan[0]?.at ?? null,
+        profileLocked: false,
+        completion: gate.completion,
+        requiredCompletion: gate.required,
       });
     }
 
@@ -117,6 +136,22 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
       const sort = url.searchParams.get("sort") ?? "match";
       const limit = parseBoundedInt(url.searchParams.get("limit"), 24, 1, 60);
       const page = parseBoundedInt(url.searchParams.get("page"), 1, 1, 500);
+      const profile = user.role === "admin" ? null : await ensureProfile(user.id);
+      const gate = profile ? profileCompletionGate(profile) : { allowed: true, completion: 100, required: MIN_DISCOVERY_COMPLETION, remaining: 0, missingFields: [] };
+      if (!gate.allowed) {
+        return ok({
+          items: [],
+          count: 0,
+          total: 0,
+          page,
+          limit,
+          lastSourceSuccessAt: null,
+          profileLocked: true,
+          completion: gate.completion,
+          requiredCompletion: gate.required,
+          missingFields: gate.missingFields,
+        });
+      }
       const conds: SQL[] = [eq(opportunityMatches.userId, user.id), ...buildFilterConditions(url, { allowExpiredFilter: false })];
       if (minScore > 0) conds.push(sql`${opportunityMatches.score} >= ${minScore}`);
       if (onlyEligible) conds.push(inArray(opportunityMatches.eligibility, ["eligible", "likely_eligible"]));
@@ -166,6 +201,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
         page,
         limit,
         lastSourceSuccessAt: lastScan[0]?.at ?? null,
+        profileLocked: false,
+        completion: gate.completion,
+        requiredCompletion: gate.required,
       });
     }
 
@@ -246,6 +284,22 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
 
   try {
     if (path[0] === "discover") {
+      if (user.role !== "admin") {
+        const profile = await ensureProfile(user.id);
+        const gate = profileCompletionGate(profile);
+        if (!gate.allowed) {
+          return fail(
+            `Complete at least ${gate.required}% of your profile (currently ${gate.completion}%) before running job discovery.`,
+            403,
+            {
+              code: "profile_incomplete",
+              completion: gate.completion,
+              requiredCompletion: gate.required,
+              missingFields: gate.missingFields,
+            },
+          );
+        }
+      }
       const limited = await checkRateLimit(`discover:${user.id}`, 1, 4 * 60_000);
       if (!limited.allowed && user.role !== "admin") return tooMany(limited.retryAfter);
       const discovery = await discoverOpportunities({ triggeredBy: `user:${user.id}`, userId: user.id });

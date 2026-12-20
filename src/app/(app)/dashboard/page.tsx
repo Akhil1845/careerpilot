@@ -9,7 +9,7 @@ import { api, daysUntil, fmtDate, fmtRelative, STATUS_LABELS, useApi } from "@/l
 import { safeHttpUrl } from "@/lib/url";
 
 type Dashboard = {
-  profile: { completion: number; missingFields: string[]; skillsDetected: string[]; targetRole: string | null };
+  profile: { completion: number; missingFields: string[]; skillsDetected: string[]; targetRole: string | null; profileLocked?: boolean; requiredCompletion?: number };
   opportunities: { total: number; active: number; newToday: number; internships: number };
   matches: { total: number; high: number; eligible: number; eligibleInternships: number };
   applications: { total: number; submitted: number; selected: number; rejected: number; saved: number; byStatus: { status: string; count: number }[] };
@@ -67,26 +67,54 @@ export default function DashboardPage() {
   if (!data) return null;
 
   const bestScore = data.bestMatches[0]?.score ?? 0;
+  const requiredCompletion = data.profile.requiredCompletion ?? 50;
+  const profileLocked = Boolean(data.profile.profileLocked ?? data.profile.completion < requiredCompletion);
   const appsChart = data.applications.byStatus.length > 0 ? data.applications.byStatus.map((r) => ({ label: STATUS_LABELS[r.status] ?? r.status, count: r.count })) : [];
 
   return (
     <div>
       <PageHeader
         title="Dashboard"
-        subtitle={data.lastSourceSuccessAt ? `Sources last succeeded ${fmtRelative(data.lastSourceSuccessAt)}. All figures below come from your account and the discovered listings.` : "No discovery run has completed yet. Trigger discovery to pull live listings from the connected public sources."}
+        subtitle={
+          profileLocked
+            ? `Complete at least ${requiredCompletion}% of your profile (currently ${data.profile.completion}%) to unlock job discovery and matching.`
+            : data.lastSourceSuccessAt
+              ? `Sources last succeeded ${fmtRelative(data.lastSourceSuccessAt)}. All figures below come from your account and the discovered listings.`
+              : "No discovery run has completed yet. Trigger discovery to pull live listings from the connected public sources."
+        }
         actions={
           <>
             <Link href="/assistant" className="inline-flex items-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-medium text-ink hover:bg-surface-2">
               <Sparkles size={15} /> Ask the assistant
             </Link>
-            <Button onClick={discover} loading={discovering} icon={<Radar size={16} />}>
-              Run discovery now
-            </Button>
+            {profileLocked ? (
+              <Link href="/profile" className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white hover:bg-brand-dark">
+                Complete profile ({data.profile.completion}%/{requiredCompletion}%)
+              </Link>
+            ) : (
+              <Button onClick={discover} loading={discovering} icon={<Radar size={16} />}>
+                Run discovery now
+              </Button>
+            )}
           </>
         }
       />
 
-      {data.profile.completion < 80 ? (
+      {profileLocked ? (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3.5">
+          <p className="text-[13px] leading-relaxed text-amber-950">
+            <strong>Profile {data.profile.completion}% complete — reach {requiredCompletion}% to unlock job discovery &amp; matching.</strong> The agent will not fetch or match jobs until then. Missing: {data.profile.missingFields.slice(0, 5).join(", ") || "—"}.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Link href="/profile" className="rounded-xl bg-brand px-3.5 py-2 text-[13px] font-medium text-white hover:bg-brand-dark">
+              Complete profile
+            </Link>
+            <Link href="/resume" className="rounded-xl border border-line bg-white px-3.5 py-2 text-[13px] font-medium text-ink hover:bg-surface-2">
+              Upload resume
+            </Link>
+          </div>
+        </div>
+      ) : data.profile.completion < 80 ? (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/70 px-4 py-3.5">
           <p className="text-[13px] leading-relaxed text-indigo-900">
             <strong>Profile {data.profile.completion}% complete.</strong> Missing: {data.profile.missingFields.slice(0, 5).join(", ") || "—"}. Complete it for sharper matching.
@@ -109,7 +137,9 @@ export default function DashboardPage() {
           <CardTitle title="Best matching opportunities" subtitle="Scores are deterministic — open a listing to see the exact breakdown and the eligibility verdict." action={<Link href="/recommended" className="text-[12.5px] font-medium text-brand hover:underline">View all</Link>} />
           {data.bestMatches.length === 0 ? (
             <div className="rounded-xl border border-dashed border-line bg-surface-2/60 px-4 py-8 text-center text-[13px] text-muted">
-              No matches computed yet. Run discovery, then the matching agent will score the live listings against your profile.
+              {profileLocked
+                ? `Complete at least ${requiredCompletion}% of your profile (currently ${data.profile.completion}%) before CareerPilot fetches and matches opportunities for you.`
+                : "No matches computed yet. Run discovery, then the matching agent will score the live listings against your profile."}
             </div>
           ) : (
             <ul className="space-y-2.5">

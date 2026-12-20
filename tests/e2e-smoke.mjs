@@ -70,6 +70,27 @@ async function main() {
   assert.equal(reg.json?.user?.email, email);
   assert.equal(reg.json?.user?.passwordHash, undefined);
 
+  // 2b. Profiles below 50% completion are blocked from discovering, fetching, or matching jobs
+  const blockedDiscover = await req(jar, "/api/opportunities/discover", { method: "POST", body: "{}" });
+  assert.equal(blockedDiscover.status, 403, `Expected 403 for <50% discover, got ${blockedDiscover.status}: ${blockedDiscover.text}`);
+  assert.equal(blockedDiscover.json?.code, "profile_incomplete");
+  assert.equal(blockedDiscover.json?.requiredCompletion, 50);
+
+  const lockedOpps = await req(jar, "/api/opportunities");
+  assert.equal(lockedOpps.status, 200);
+  assert.equal(lockedOpps.json?.profileLocked, true);
+  assert.equal(lockedOpps.json?.items?.length, 0);
+
+  const lockedRecs = await req(jar, "/api/opportunities/recommendations");
+  assert.equal(lockedRecs.status, 200);
+  assert.equal(lockedRecs.json?.profileLocked, true);
+  assert.equal(lockedRecs.json?.items?.length, 0);
+
+  const lockedDash = await req(jar, "/api/dashboard");
+  assert.equal(lockedDash.status, 200);
+  assert.equal(lockedDash.json?.profile?.profileLocked, true);
+  assert.equal(lockedDash.json?.bestMatches?.length, 0);
+
   // 3. Reject unsafe javascript: URL in certification/project links
   const badUrl = await req(jar, "/api/students/profile", {
     method: "PUT",
@@ -154,11 +175,13 @@ async function main() {
   // 5. Opportunities & Recommendations tolerate NaN query bounds and return valid items
   const opps = await req(jar, "/api/opportunities?limit=abc&page=xyz");
   assert.equal(opps.status, 200, `Expected 200 on NaN pagination params, got ${opps.status}: ${opps.text}`);
+  assert.equal(opps.json?.profileLocked, false);
   assert.equal(opps.json?.page, 1);
   assert.equal(opps.json?.limit, 24);
 
   const recs = await req(jar, "/api/opportunities/recommendations?eligible=1&minScore=abc&limit=999");
   assert.equal(recs.status, 200, `Expected 200 on recommendations filters, got ${recs.status}: ${recs.text}`);
+  assert.equal(recs.json?.profileLocked, false);
   assert.equal(recs.json?.limit, 60);
 
   // 6. Resume upload (text), switch active, delete

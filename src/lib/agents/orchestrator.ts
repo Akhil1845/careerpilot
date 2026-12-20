@@ -10,6 +10,7 @@ import { notifyHighMatches, runNotificationAgent } from "@/lib/agents/notificati
 import { runSecurityScan } from "@/lib/agents/security";
 import { cleanupExpiredData } from "@/lib/agents/dbintel";
 import { acquireLeaseLock, releaseLeaseLock } from "@/lib/http";
+import { MIN_DISCOVERY_COMPLETION, profileCompletionGate } from "@/lib/profile";
 
 type GlobalSched = typeof globalThis & { __cpManagerBusy?: boolean; __cpLastCleanup?: number; __cpLastSecurity?: number; __cpLastManager?: number };
 const g = globalThis as GlobalSched;
@@ -60,6 +61,18 @@ export async function runManagerWorkflow(opts: WorkflowOptions = {}): Promise<Wo
   if (!leaseAcquired) return skipped("Another automation workflow holds the database lease lock.");
   g.__cpManagerBusy = true;
   try {
+    const isAdminTrigger = Boolean(opts.triggeredBy?.startsWith("admin"));
+    const studentRows = await db
+      .select({ id: users.id, profile: studentProfiles })
+      .from(users)
+      .innerJoin(studentProfiles, eq(studentProfiles.userId, users.id))
+      .where(and(eq(users.role, "student"), eq(users.isActive, true)))
+      .limit(Math.max(opts.maxStudents ?? 100, 100));
+    const eligibleStudents = studentRows.filter((s) => profileCompletionGate(s.profile).allowed);
+    if (!isAdminTrigger && eligibleStudents.length === 0) {
+      return skipped(`No active student profile has reached ${MIN_DISCOVERY_COMPLETION}% completion yet.`);
+    }
+
     const { result } = await withAgentRun("manager", { triggeredBy: opts.triggeredBy ?? "scheduler" }, async (log) => {
       const startedAt = Date.now();
       const discovery = await discoverOpportunities({ triggeredBy: opts.triggeredBy ?? "manager", sourceKeys: opts.sourceKeys });
@@ -68,13 +81,7 @@ export async function runManagerWorkflow(opts: WorkflowOptions = {}): Promise<Wo
       let studentsProcessed = 0;
       let notificationsSent = 0;
       if (opts.matching !== false) {
-        const students = await db
-          .select({ id: users.id })
-          .from(users)
-          .innerJoin(studentProfiles, eq(studentProfiles.userId, users.id))
-          .where(and(eq(users.role, "student"), eq(users.isActive, true)))
-          .limit(opts.maxStudents ?? 100);
-        for (const s of students) {
+        for (const s of eligibleStudents.slice(0, opts.maxStudents ?? 100)) {
           try {
             await runMatchingAgent(s.id, { triggeredBy: "manager" });
             notificationsSent += await notifyHighMatches(s.id, "manager");

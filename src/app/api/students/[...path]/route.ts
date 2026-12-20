@@ -5,7 +5,7 @@ import { db } from "@/db";
 import { applications, assessmentAttempts, notifications, opportunities, preferences, resumes, savedOpportunities, studentProfiles, users } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
 import { checkRateLimit, clientIp, fail, ok, parseJson, serverError, tooMany } from "@/lib/http";
-import { cleanStringList, computeCompletion, PROJECT_LIMITS, recomputeSkills } from "@/lib/profile";
+import { cleanStringList, computeCompletion, MIN_DISCOVERY_COMPLETION, PROJECT_LIMITS, recomputeSkills } from "@/lib/profile";
 import { MAX_RESUME_BYTES, ResumeParseError, parseResume } from "@/lib/resume-parser";
 import { isSafeHttpUrl } from "@/lib/url";
 import { analyzeResume } from "@/lib/agents/resume";
@@ -318,7 +318,12 @@ export async function PUT(req: Request, ctx: { params: Promise<{ path: string[] 
       } catch (e) {
         console.error("[careerpilot:profile_match]", e instanceof Error ? e.message : e);
       }
-      return ok({ profile: { ...profile, completion }, matchesUpdated });
+      return ok({
+        profile: { ...profile, completion },
+        matchesUpdated,
+        requiredCompletion: MIN_DISCOVERY_COMPLETION,
+        discoveryUnlocked: completion >= MIN_DISCOVERY_COMPLETION,
+      });
     }
 
     if (route === "preferences") {
@@ -521,7 +526,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ path: string[]
       } catch (e) {
         console.error("[careerpilot:resume_apply_match]", e instanceof Error ? e.message : e);
       }
-      return ok({ profile: { ...updated[0]!, completion }, matchesUpdated });
+      return ok({
+        profile: { ...updated[0]!, completion },
+        matchesUpdated,
+        requiredCompletion: MIN_DISCOVERY_COMPLETION,
+        discoveryUnlocked: completion >= MIN_DISCOVERY_COMPLETION,
+      });
     }
 
     return fail("Unknown student endpoint.", 404);
