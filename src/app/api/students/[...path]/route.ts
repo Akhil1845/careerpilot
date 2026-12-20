@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { applications, notifications, opportunities, preferences, resumes, savedOpportunities, studentProfiles, users } from "@/db/schema";
+import { applications, assessmentAttempts, notifications, opportunities, preferences, resumes, savedOpportunities, studentProfiles, users } from "@/db/schema";
 import { ensureProfile, getSessionUser, logAudit } from "@/lib/auth";
 import { checkRateLimit, clientIp, fail, ok, parseJson, serverError, tooMany } from "@/lib/http";
 import { cleanStringList, computeCompletion, PROJECT_LIMITS, recomputeSkills } from "@/lib/profile";
@@ -148,7 +148,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path: string[]
       return ok({ report });
     }
     if (route === "export") {
-      const [userRows, profileRows, prefRows, resumeRows, savedRows, appRows, notifRows] = await Promise.all([
+      const [userRows, profileRows, prefRows, resumeRows, savedRows, appRows, notifRows, assessRows] = await Promise.all([
         db
           .select({
             id: users.id,
@@ -214,6 +214,24 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path: string[]
           .where(eq(notifications.userId, user.id))
           .orderBy(desc(notifications.createdAt))
           .limit(100),
+        db
+          .select({
+            id: assessmentAttempts.id,
+            title: assessmentAttempts.title,
+            category: assessmentAttempts.category,
+            difficulty: assessmentAttempts.difficulty,
+            status: assessmentAttempts.status,
+            totalQuestions: assessmentAttempts.totalQuestions,
+            correctCount: assessmentAttempts.correctCount,
+            score: assessmentAttempts.score,
+            topicStats: assessmentAttempts.topicStats,
+            startedAt: assessmentAttempts.startedAt,
+            completedAt: assessmentAttempts.completedAt,
+          })
+          .from(assessmentAttempts)
+          .where(eq(assessmentAttempts.userId, user.id))
+          .orderBy(desc(assessmentAttempts.startedAt))
+          .limit(100),
       ]);
       const exportPayload = {
         exportedAt: new Date().toISOString(),
@@ -224,6 +242,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path: string[]
         bookmarks: savedRows,
         applications: appRows,
         notifications: notifRows,
+        assessments: assessRows,
       };
       await logAudit({ userId: user.id, action: "student.data_export", target: `user:${user.id}` });
       return new NextResponse(JSON.stringify(exportPayload, null, 2), {

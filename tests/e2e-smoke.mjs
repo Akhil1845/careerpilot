@@ -224,6 +224,17 @@ async function main() {
   assert.ok(Number.isInteger(attemptId));
 
   const submitAnswers = {};
+  const firstQ = genTest.json.questions[0];
+  const draftPatch = await req(jar, `/api/assessments/${attemptId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ answers: { [firstQ.id]: 1 } }),
+  });
+  assert.equal(draftPatch.status, 200, `Assessment draft save failed: ${draftPatch.status} ${draftPatch.text}`);
+  const resumedAttempt = await req(jar, `/api/assessments/${attemptId}`);
+  assert.equal(resumedAttempt.status, 200);
+  assert.equal(resumedAttempt.json?.savedAnswers?.[firstQ.id], 1);
+  assert.equal(typeof resumedAttempt.json?.attempt?.remainingSeconds, "number");
+
   for (const q of genTest.json.questions) submitAnswers[q.id] = 0;
   const subTest = await req(jar, `/api/assessments/${attemptId}/submit`, {
     method: "POST",
@@ -231,6 +242,10 @@ async function main() {
   });
   assert.equal(subTest.status, 200, `Assessment submit failed: ${subTest.status} ${subTest.text}`);
   assert.equal(subTest.json?.graded?.totalQuestions, 5);
+
+  const expWithAssess = await req(jar, "/api/students/export");
+  assert.equal(expWithAssess.status, 200);
+  assert.equal(expWithAssess.json?.assessments?.length, 1);
 
   const delTest = await req(jar, `/api/assessments/${attemptId}`, { method: "DELETE" });
   assert.equal(delTest.status, 200);

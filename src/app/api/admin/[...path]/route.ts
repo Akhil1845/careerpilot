@@ -27,19 +27,32 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path: string[]
   try {
     if (route === "dashboard") {
       const [userCounts, oppCounts, appCounts, sourceRows, stats, failedRuns, scan, dbHealth, ai, automation] = await Promise.all([
-        db.select({ total: sql<number>`count(*)::int`, students: sql<number>`sum(case when role = 'student' then 1 else 0 end)::int`, admins: sql<number>`sum(case when role = 'admin' then 1 else 0 end)::int`, active: sql<number>`sum(case when is_active then 1 else 0 end)::int` }).from(users),
         db
           .select({
             total: sql<number>`count(*)::int`,
-            active: sql<number>`sum(case when is_active then 1 else 0 end)::int`,
-            expired: sql<number>`sum(case when verification_status = 'expired' then 1 else 0 end)::int`,
-            verified: sql<number>`sum(case when verification_status = 'verified' then 1 else 0 end)::int`,
-            pending: sql<number>`sum(case when verification_status in ('discovered','pending_verification') then 1 else 0 end)::int`,
-            suspicious: sql<number>`sum(case when verification_status = 'suspicious' then 1 else 0 end)::int`,
-            today: sql<number>`sum(case when first_seen_at > now() - interval '1 day' then 1 else 0 end)::int`,
+            students: sql<number>`coalesce(sum(case when role = 'student' then 1 else 0 end), 0)::int`,
+            admins: sql<number>`coalesce(sum(case when role = 'admin' then 1 else 0 end), 0)::int`,
+            active: sql<number>`coalesce(sum(case when is_active then 1 else 0 end), 0)::int`,
+          })
+          .from(users),
+        db
+          .select({
+            total: sql<number>`count(*)::int`,
+            active: sql<number>`coalesce(sum(case when is_active then 1 else 0 end), 0)::int`,
+            expired: sql<number>`coalesce(sum(case when verification_status = 'expired' then 1 else 0 end), 0)::int`,
+            verified: sql<number>`coalesce(sum(case when verification_status = 'verified' then 1 else 0 end), 0)::int`,
+            pending: sql<number>`coalesce(sum(case when verification_status in ('discovered','pending_verification') then 1 else 0 end), 0)::int`,
+            suspicious: sql<number>`coalesce(sum(case when verification_status = 'suspicious' then 1 else 0 end), 0)::int`,
+            today: sql<number>`coalesce(sum(case when first_seen_at > now() - interval '1 day' then 1 else 0 end), 0)::int`,
           })
           .from(opportunities),
-        db.select({ total: sql<number>`count(*)::int`, applied: sql<number>`sum(case when status in ('applied','assessment','interview','selected') then 1 else 0 end)::int`, preparing: sql<number>`sum(case when status in ('saved','preparing') then 1 else 0 end)::int` }).from(applications),
+        db
+          .select({
+            total: sql<number>`count(*)::int`,
+            applied: sql<number>`coalesce(sum(case when status in ('applied','assessment','interview','selected') then 1 else 0 end), 0)::int`,
+            preparing: sql<number>`coalesce(sum(case when status in ('saved','preparing') then 1 else 0 end), 0)::int`,
+          })
+          .from(applications),
         db.select().from(sources).orderBy(sources.id),
         agentStats(),
         db.select().from(agentRuns).where(eq(agentRuns.status, "error")).orderBy(desc(agentRuns.startedAt)).limit(10),

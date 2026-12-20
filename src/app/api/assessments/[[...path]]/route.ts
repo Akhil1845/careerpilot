@@ -89,6 +89,11 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path?: string[
         });
       }
 
+      const remainingSeconds =
+        attempt.durationMinutes > 0
+          ? Math.max(0, Math.ceil((attempt.startedAt.getTime() + attempt.durationMinutes * 60_000 - Date.now()) / 1000))
+          : null;
+
       return ok({
         attempt: {
           id: attempt.id,
@@ -98,6 +103,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ path?: string[
           status: attempt.status,
           totalQuestions: attempt.totalQuestions,
           durationMinutes: attempt.durationMinutes,
+          remainingSeconds,
           startedAt: attempt.startedAt,
           completedAt: null,
         },
@@ -214,6 +220,36 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
     return fail("Unknown assessments endpoint.", 404);
   } catch (e) {
     return serverError("assessments.POST", e);
+  }
+}
+
+export async function PATCH(req: Request, ctx: { params: Promise<{ path?: string[] }> }) {
+  const user = await getSessionUser();
+  if (!user) return fail("Authentication required.", 401);
+  const path = (await ctx.params).path ?? [];
+  try {
+    if (path.length === 1) {
+      const id = Number(path[0]);
+      if (!Number.isInteger(id) || id <= 0) return fail("Invalid assessment id.", 400);
+      const parsed = await parseJson(req, submitSchema);
+      if (parsed.error) return parsed.error;
+      const rows = await db
+        .select({ id: assessmentAttempts.id, status: assessmentAttempts.status })
+        .from(assessmentAttempts)
+        .where(and(eq(assessmentAttempts.id, id), eq(assessmentAttempts.userId, user.id)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return fail("Assessment not found.", 404);
+      if (row.status !== "in_progress") return fail("This assessment has already been submitted.", 409);
+      await db
+        .update(assessmentAttempts)
+        .set({ answersJson: parsed.data.answers })
+        .where(and(eq(assessmentAttempts.id, id), eq(assessmentAttempts.userId, user.id)));
+      return ok({ ok: true });
+    }
+    return fail("Unknown assessments endpoint.", 404);
+  } catch (e) {
+    return serverError("assessments.PATCH", e);
   }
 }
 

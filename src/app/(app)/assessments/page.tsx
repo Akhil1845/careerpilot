@@ -41,6 +41,7 @@ type ActiveAttempt = {
   category: AssessmentCategory;
   difficulty: AssessmentDifficulty;
   durationMinutes: number;
+  initialRemainingSeconds: number | null;
   questions: PublicAssessmentQuestion[];
 };
 
@@ -81,25 +82,45 @@ export default function AssessmentsPage() {
 
   const answersRef = useRef(answers);
   const activeIdRef = useRef<number | null>(active?.id ?? null);
+  const patchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     answersRef.current = answers;
     activeIdRef.current = active?.id ?? null;
   }, [answers, active]);
 
+  useEffect(() => {
+    return () => {
+      if (patchTimerRef.current) clearTimeout(patchTimerRef.current);
+    };
+  }, []);
+
+  function updateAnswerDraft(attemptId: number, updater: (prev: Record<string, number>) => Record<string, number>) {
+    setAnswers((prev) => {
+      const next = updater(prev);
+      if (patchTimerRef.current) clearTimeout(patchTimerRef.current);
+      patchTimerRef.current = setTimeout(() => {
+        void api.patch(`/api/assessments/${attemptId}`, { answers: next }).catch(() => undefined);
+      }, 350);
+      return next;
+    });
+  }
+
   async function startGeneratedTest(opts: { category: AssessmentCategory; difficulty: AssessmentDifficulty; count: 5 | 10 | 15 | 20; durationMinutes: number }) {
     setBusy("generate");
     setReview(null);
+    if (patchTimerRef.current) clearTimeout(patchTimerRef.current);
     try {
       const res = await api.post<{
         attempt: { id: number; title: string; category: AssessmentCategory; difficulty: AssessmentDifficulty; durationMinutes: number };
         questions: PublicAssessmentQuestion[];
       }>("/api/assessments/generate", opts);
-      setActive({ ...res.attempt, questions: res.questions });
+      const initialRemainingSeconds = res.attempt.durationMinutes > 0 ? res.attempt.durationMinutes * 60 : null;
+      setActive({ ...res.attempt, initialRemainingSeconds, questions: res.questions });
       setAnswers({});
       setFlagged({});
       setCurrentIdx(0);
-      setSecondsLeft(res.attempt.durationMinutes > 0 ? res.attempt.durationMinutes * 60 : null);
+      setSecondsLeft(initialRemainingSeconds);
       refetch();
     } catch (e) {
       push(e instanceof Error ? e.message : "Could not generate test.", "error");
@@ -112,6 +133,7 @@ export default function AssessmentsPage() {
     async (reason: "manual" | "timeout" = "manual") => {
       const attemptId = activeIdRef.current;
       if (!attemptId) return;
+      if (patchTimerRef.current) clearTimeout(patchTimerRef.current);
       setBusy("submit");
       try {
         const res = await api.post<{
@@ -146,8 +168,9 @@ export default function AssessmentsPage() {
   );
 
   useEffect(() => {
-    if (!active || active.durationMinutes <= 0) return;
-    const endAt = Date.now() + active.durationMinutes * 60_000;
+    const initialRemaining = active?.initialRemainingSeconds ?? null;
+    if (!active || initialRemaining === null) return;
+    const endAt = Date.now() + initialRemaining * 1000;
     const timer = setInterval(() => {
       const rem = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
       setSecondsLeft(rem);
@@ -161,9 +184,10 @@ export default function AssessmentsPage() {
 
   async function openAttempt(id: number) {
     setBusy(`open-${id}`);
+    if (patchTimerRef.current) clearTimeout(patchTimerRef.current);
     try {
       const res = await api.get<{
-        attempt: { id: number; title: string; category: AssessmentCategory; difficulty: AssessmentDifficulty; status: string; durationMinutes: number };
+        attempt: { id: number; title: string; category: AssessmentCategory; difficulty: AssessmentDifficulty; status: string; durationMinutes: number; remainingSeconds?: number | null };
         questions?: PublicAssessmentQuestion[];
         savedAnswers?: Record<string, number>;
         graded?: Omit<GradedReview, "attemptId" | "title">;
@@ -173,11 +197,12 @@ export default function AssessmentsPage() {
         setReview({ attemptId: res.attempt.id, title: res.attempt.title, ...res.graded });
       } else if (res.questions) {
         setReview(null);
-        setActive({ ...res.attempt, questions: res.questions });
+        const initialRemainingSeconds = res.attempt.remainingSeconds ?? (res.attempt.durationMinutes > 0 ? res.attempt.durationMinutes * 60 : null);
+        setActive({ ...res.attempt, initialRemainingSeconds, questions: res.questions });
         setAnswers(res.savedAnswers ?? {});
         setFlagged({});
         setCurrentIdx(0);
-        setSecondsLeft(res.attempt.durationMinutes > 0 ? res.attempt.durationMinutes * 60 : null);
+        setSecondsLeft(initialRemainingSeconds);
       }
     } catch (e) {
       push(e instanceof Error ? e.message : "Could not load test.", "error");
@@ -267,7 +292,7 @@ export default function AssessmentsPage() {
                   <button
                     key={idx}
                     type="button"
-                    onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: idx }))}
+                    onClick={() => updateAnswerDraft(active.id, (prev) => ({ ...prev, [q.id]: idx }))}
                     className={cx(
                       "flex w-full items-start gap-3 rounded-xl border px-3.5 py-3 text-left text-[13.5px] transition-colors",
                       isChosen ? "border-brand bg-indigo-50/70 font-medium text-ink" : "border-line bg-white text-slate-700 hover:bg-surface-2",
@@ -297,7 +322,7 @@ export default function AssessmentsPage() {
                   size="sm"
                   disabled={selected === undefined}
                   onClick={() =>
-                    setAnswers((prev) => {
+                    updateAnswerDraft(active.id, (prev) => {
                       const next = { ...prev };
                       delete next[q.id];
                       return next;
