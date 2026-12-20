@@ -92,7 +92,7 @@ export function Shell({ user, unread, children }: { user: { id: number; fullName
     setLoggingOut(true);
     try {
       await api.post("/api/auth/logout");
-      router.push("/login");
+      router.replace("/login");
       router.refresh();
     } catch {
       setLoggingOut(false);

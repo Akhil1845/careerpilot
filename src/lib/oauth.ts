@@ -43,6 +43,34 @@ export function googleRedirectUri(req: Request): string {
   return `${resolveAppOrigin(req)}/api/auth/google/callback`;
 }
 
+/**
+ * When OAuth begins from a non-primary host (such as a branch preview alias
+ * or 127.0.0.1) whose host differs from the configured Google callback host,
+ * bounce to the callback host first so the OAuth state cookie is issued on the
+ * exact host that receives the callback.
+ */
+export function canonicalOAuthStartUrl(req: Request): string | null {
+  const url = new URL(req.url);
+  let callbackUrl: URL;
+  try {
+    callbackUrl = new URL(googleRedirectUri(req));
+  } catch {
+    return null;
+  }
+  const rawHost = req.headers.get("x-forwarded-host") || req.headers.get("host") || url.host;
+  const requestHost = rawHost.split(",")[0]!.trim().toLowerCase().replace(/:(80|443)$/, "");
+  const targetHost = callbackUrl.host.toLowerCase();
+  if (!requestHost || requestHost === targetHost) {
+    return null;
+  }
+  const dest = new URL("/api/auth/google", callbackUrl.origin);
+  const mode = url.searchParams.get("mode");
+  if (mode === "register" || mode === "login") dest.searchParams.set("mode", mode);
+  const next = url.searchParams.get("next");
+  if (next) dest.searchParams.set("next", sanitizeNextPath(next, "/dashboard"));
+  return dest.toString();
+}
+
 function base64Url(buf: Buffer): string {
   return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }

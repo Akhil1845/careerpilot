@@ -30,7 +30,9 @@ export async function GET(req: Request) {
 
   const failRedirect = (reason: string) => {
     const dest = verified?.mode === "register" ? "register" : "login";
-    const res = NextResponse.redirect(`${origin}/${dest}?oauth_error=${encodeURIComponent(reason)}`);
+    const res = NextResponse.redirect(`${origin}/${dest}?oauth_error=${encodeURIComponent(reason)}`, {
+      headers: { "Cache-Control": "no-store, private" },
+    });
     res.cookies.delete(OAUTH_COOKIE);
     return res;
   };
@@ -160,7 +162,9 @@ export async function GET(req: Request) {
     await logAudit({ userId, action: isNew ? "auth.google_register" : "auth.google_login", target: email, ip });
 
     const destination = isNew ? "/profile" : verified.next;
-    const res = NextResponse.redirect(`${origin}${destination}`);
+    const res = NextResponse.redirect(`${origin}${destination}`, {
+      headers: { "Cache-Control": "no-store, private" },
+    });
     res.cookies.delete(OAUTH_COOKIE);
     res.cookies.set("cp_session", token, sessionCookieOptions(expiresAt));
     return res;

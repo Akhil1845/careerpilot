@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   OAUTH_COOKIE,
   buildGoogleAuthUrl,
+  canonicalOAuthStartUrl,
   createOAuthState,
   googleConfigured,
   googleRedirectUri,
@@ -17,22 +18,35 @@ export async function GET(req: Request) {
   const origin = resolveAppOrigin(req);
 
   if (!googleConfigured()) {
-    return NextResponse.redirect(`${origin}/${mode}?oauth_error=google_not_configured`);
+    return NextResponse.redirect(`${origin}/${mode}?oauth_error=google_not_configured`, {
+      headers: { "Cache-Control": "no-store, private" },
+    });
   }
 
+  const canonicalUrl = canonicalOAuthStartUrl(req);
+  if (canonicalUrl) {
+    return NextResponse.redirect(canonicalUrl, {
+      headers: { "Cache-Control": "no-store, private" },
+    });
+  }
+
+  const redirectUri = googleRedirectUri(req);
+  const callbackUrl = new URL(redirectUri);
   const { state, codeChallenge, sealedCookie } = createOAuthState({ mode, next });
   const authUrl = buildGoogleAuthUrl({
     clientId: process.env.GOOGLE_CLIENT_ID!.trim(),
-    redirectUri: googleRedirectUri(req),
+    redirectUri,
     state,
     codeChallenge,
   });
 
-  const res = NextResponse.redirect(authUrl);
+  const res = NextResponse.redirect(authUrl, {
+    headers: { "Cache-Control": "no-store, private" },
+  });
   res.cookies.set(OAUTH_COOKIE, sealedCookie, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: callbackUrl.protocol === "https:",
     path: "/",
     maxAge: 600,
   });

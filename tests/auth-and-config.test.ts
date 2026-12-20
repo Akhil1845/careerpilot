@@ -4,6 +4,7 @@ import { normalizeDatabaseUrl } from "../src/lib/db-url.ts";
 import { hashPassword, sha256, verifyPassword } from "../src/lib/password.ts";
 import {
   buildGoogleAuthUrl,
+  canonicalOAuthStartUrl,
   createOAuthState,
   decideGoogleAccountAction,
   sanitizeNextPath,
@@ -90,5 +91,27 @@ describe("Google OAuth state and PKCE", () => {
       decideGoogleAccountAction({ isActive: true, googleSub: "sub-1", emailVerifiedAt: new Date() }, "sub-1"),
       "link_existing",
     );
+  });
+
+  it("canonicalizes secondary alias hosts onto the configured Google callback host", () => {
+    const prevRedirect = process.env.GOOGLE_REDIRECT_URI;
+    try {
+      process.env.GOOGLE_REDIRECT_URI = "https://careerpilot-rho-ten.vercel.app/api/auth/google/callback";
+      const aliasReq = new Request("https://careerpilot-git-main-akhil1845s-projects.vercel.app/api/auth/google?mode=login&next=https://evil.example", {
+        headers: { "x-forwarded-host": "careerpilot-git-main-akhil1845s-projects.vercel.app" },
+      });
+      assert.equal(
+        canonicalOAuthStartUrl(aliasReq),
+        "https://careerpilot-rho-ten.vercel.app/api/auth/google?mode=login&next=%2Fdashboard",
+      );
+
+      const primaryReq = new Request("https://careerpilot-rho-ten.vercel.app/api/auth/google?mode=login", {
+        headers: { "x-forwarded-host": "careerpilot-rho-ten.vercel.app" },
+      });
+      assert.equal(canonicalOAuthStartUrl(primaryReq), null);
+    } finally {
+      if (prevRedirect === undefined) delete process.env.GOOGLE_REDIRECT_URI;
+      else process.env.GOOGLE_REDIRECT_URI = prevRedirect;
+    }
   });
 });
