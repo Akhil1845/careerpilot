@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { ExternalLink, GraduationCap, MessageSquare } from "lucide-react";
 import { Badge, Button, Card, CardTitle, EmptyState, ErrorState, PageHeader, Select, Skeleton } from "@/components/ui";
 import { useApi } from "@/lib/client";
@@ -18,7 +18,7 @@ type Prep = {
 type InterviewResponse = { opportunity: { id: number; title: string; company: string }; prep: Prep };
 type Recs = { items: { id: number; title: string; company: string; matchScore: number | null }[] };
 
-export default function InterviewPage() {
+function InterviewContent() {
   const params = useSearchParams();
   const router = useRouter();
   const initialId = params.get("opportunity");
@@ -180,5 +180,13 @@ export default function InterviewPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+export default function InterviewPage() {
+  return (
+    <Suspense fallback={<Card><Skeleton lines={6} /></Card>}>
+      <InterviewContent />
+    </Suspense>
   );
 }

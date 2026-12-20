@@ -9,8 +9,7 @@ export const dynamic = "force-dynamic";
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const user = await getSessionUser();
   if (!user) redirect("/login");
-  await ensureProfile(user.id);
-  const unread = await unreadCount(user.id);
+  const [, unread] = await Promise.all([ensureProfile(user.id), unreadCount(user.id)]);
   return (
     <Shell user={user} unread={unread}>
       {children}
