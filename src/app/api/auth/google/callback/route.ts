@@ -3,11 +3,13 @@ import { NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { eq, or } from "drizzle-orm";
 import { db } from "@/db";
-import { preferences, sessions, studentProfiles, users, passwordResetTokens, emailVerificationTokens } from "@/db/schema";
+import { emailVerificationTokens, passwordResetTokens, sessions, users } from "@/db/schema";
 import { createSession, hashPassword, logAudit, sessionCookieOptions } from "@/lib/auth";
 import { clientIp } from "@/lib/http";
 import {
   OAUTH_COOKIE,
+  PENDING_GOOGLE_SIGNUP_COOKIE,
+  createPendingGoogleSignupCookie,
   decideGoogleAccountAction,
   googleConfigured,
   googleRedirectUri,
@@ -85,21 +87,45 @@ export async function GET(req: Request) {
     const fullName = (profile.name?.trim() || email.split("@")[0] || "Student").slice(0, 120);
     const now = new Date();
 
+    const redirectPendingSignup = (pendingPayload: {
+      email: string;
+      fullName: string;
+      sub: string;
+      userId?: number;
+    }) => {
+      const callbackUrl = new URL(googleRedirectUri(req));
+      const sealed = createPendingGoogleSignupCookie({
+        ...pendingPayload,
+        next: verified.next,
+        mode: verified.mode,
+      });
+      const res = NextResponse.redirect(`${origin}/complete-signup`, {
+        headers: { "Cache-Control": "no-store, private" },
+      });
+      res.cookies.delete(OAUTH_COOKIE);
+      res.cookies.set(PENDING_GOOGLE_SIGNUP_COOKIE, sealed, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: callbackUrl.protocol === "https:",
+        path: "/",
+        maxAge: 900,
+      });
+      return res;
+    };
+
+    const ip = clientIp(req);
     const existingRows = await db
       .select()
       .from(users)
       .where(or(eq(users.googleSub, sub), eq(users.email, email)))
       .limit(1);
 
-    let userId: number;
-    let isNew = false;
-
     if (existingRows[0]) {
       const existing = existingRows[0];
       const accountAction = decideGoogleAccountAction(existing, sub);
       if (accountAction === "disabled") return failRedirect("account_disabled");
       if (accountAction === "mismatch") return failRedirect("account_mismatch");
-      userId = existing.id;
+
       if (accountAction === "claim_and_reset_password") {
         const replacementHash = await hashPassword(randomBytes(32).toString("hex"));
         await db.transaction(async (tx) => {
@@ -118,56 +144,54 @@ export async function GET(req: Request) {
           await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, existing.id));
           await tx.delete(emailVerificationTokens).where(eq(emailVerificationTokens.userId, existing.id));
         });
-      } else {
-        await db
-          .update(users)
-          .set({
-            googleSub: existing.googleSub ?? sub,
-            emailVerifiedAt: existing.emailVerifiedAt ?? now,
-            lastLoginAt: now,
-            updatedAt: now,
-          })
-          .where(eq(users.id, existing.id));
+        await logAudit({ userId: existing.id, action: "auth.google_password_required", target: email, ip });
+        return redirectPendingSignup({
+          email: existing.email,
+          fullName: existing.fullName || fullName,
+          sub,
+          userId: existing.id,
+        });
       }
-    } else {
-      isNew = true;
-      const randomPasswordHash = await hashPassword(randomBytes(32).toString("hex"));
-      userId = await db.transaction(async (tx) => {
-        const [created] = await tx
-          .insert(users)
-          .values({
-            email,
-            fullName,
-            passwordHash: randomPasswordHash,
-            hasPassword: false,
-            googleSub: sub,
-            emailVerifiedAt: now,
-            role: "student",
-            lastLoginAt: now,
-          })
-          .returning({ id: users.id });
-        if (!created) throw new Error("Failed to create Google user");
-        await tx.insert(studentProfiles).values({ userId: created.id, completion: 0 }).onConflictDoNothing();
-        await tx.insert(preferences).values({ userId: created.id }).onConflictDoNothing();
-        return created.id;
+
+      await db
+        .update(users)
+        .set({
+          googleSub: existing.googleSub ?? sub,
+          emailVerifiedAt: existing.emailVerifiedAt ?? now,
+          lastLoginAt: now,
+          updatedAt: now,
+        })
+        .where(eq(users.id, existing.id));
+
+      if (!existing.hasPassword) {
+        await logAudit({ userId: existing.id, action: "auth.google_password_required", target: existing.email, ip });
+        return redirectPendingSignup({
+          email: existing.email,
+          fullName: existing.fullName || fullName,
+          sub,
+          userId: existing.id,
+        });
+      }
+
+      const { token, expiresAt } = await createSession(existing.id, {
+        userAgent: req.headers.get("user-agent"),
+        ip,
+        rememberMe: true,
       });
+      await logAudit({ userId: existing.id, action: "auth.google_login", target: existing.email, ip });
+
+      const destination = verified.mode === "register" ? "/dashboard" : verified.next;
+      const res = NextResponse.redirect(`${origin}${destination}`, {
+        headers: { "Cache-Control": "no-store, private" },
+      });
+      res.cookies.delete(OAUTH_COOKIE);
+      res.cookies.delete(PENDING_GOOGLE_SIGNUP_COOKIE);
+      res.cookies.set("cp_session", token, sessionCookieOptions(expiresAt));
+      return res;
     }
 
-    const ip = clientIp(req);
-    const { token, expiresAt } = await createSession(userId, {
-      userAgent: req.headers.get("user-agent"),
-      ip,
-      rememberMe: true,
-    });
-    await logAudit({ userId, action: isNew ? "auth.google_register" : "auth.google_login", target: email, ip });
-
-    const destination = isNew ? "/profile" : verified.next;
-    const res = NextResponse.redirect(`${origin}${destination}`, {
-      headers: { "Cache-Control": "no-store, private" },
-    });
-    res.cookies.delete(OAUTH_COOKIE);
-    res.cookies.set("cp_session", token, sessionCookieOptions(expiresAt));
-    return res;
+    await logAudit({ action: "auth.google_pending_signup", target: email, ip });
+    return redirectPendingSignup({ email, fullName, sub });
   } catch (e) {
     console.error("[careerpilot:google_oauth]", e instanceof Error ? e.message : e);
     return failRedirect("oauth_failed");

@@ -1,6 +1,7 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   emailVerificationTokens,
@@ -23,7 +24,13 @@ import {
 } from "@/lib/auth";
 import { emailConfigured, sendPasswordResetEmail, sendVerificationEmail } from "@/lib/email";
 import { checkRateLimit, clientIp, fail, ok, parseJson, serverError, tooMany } from "@/lib/http";
-import { googleConfigured, resolveAppOrigin } from "@/lib/oauth";
+import {
+  PENDING_GOOGLE_SIGNUP_COOKIE,
+  decideGoogleAccountAction,
+  googleConfigured,
+  resolveAppOrigin,
+  verifyPendingGoogleSignupCookie,
+} from "@/lib/oauth";
 import { sha256 } from "@/lib/password";
 import { aiStatus } from "@/lib/ai/provider";
 import { unreadCount } from "@/lib/agents/notification";
@@ -88,6 +95,27 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
         return fail("The administrator code is not valid.", 400);
       }
 
+      const existingRows = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      const existingUser = existingRows[0];
+      if (existingUser) {
+        if (existingUser.isActive && existingUser.hasPassword && (await verifyPassword(password, existingUser.passwordHash))) {
+          await createSession(existingUser.id, { userAgent: req.headers.get("user-agent"), ip, rememberMe: false });
+          await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, existingUser.id));
+          await logAudit({ userId: existingUser.id, action: "auth.register_existing_login", target: email, ip });
+          return ok({
+            user: {
+              id: existingUser.id,
+              email: existingUser.email,
+              fullName: existingUser.fullName,
+              role: existingUser.role,
+            },
+            existingAccount: true,
+            redirectTo: "/dashboard",
+          });
+        }
+        return fail("An account with this email already exists. Please sign in with your password or continue with Google.", 409);
+      }
+
       const passwordHash = await hashPassword(password);
       const result = await db.transaction(async (tx) => {
         const existing = await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
@@ -119,7 +147,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
         return { user: { id: created.id, email, fullName, role } };
       });
 
-      if ("conflict" in result) return fail("An account with that email already exists.", 409);
+      if ("conflict" in result) return fail("An account with this email already exists. Please sign in with your password or continue with Google.", 409);
       if ("adminTaken" in result) return fail("An administrator already exists. Please sign up as a student or use ADMIN_SIGNUP_CODE.", 403);
       if ("invalidCode" in result) return fail("Administrator code signup is disabled when ADMIN_SIGNUP_CODE is empty.", 400);
 
@@ -357,11 +385,131 @@ export async function POST(req: Request, ctx: { params: Promise<{ action: string
     }
   }
 
+  if (action === "complete-signup") {
+    const limited = await checkRateLimit(`complete_signup:${ip}`, 10, 10 * 60_000);
+    if (!limited.allowed) return tooMany(limited.retryAfter);
+
+    const jar = await cookies();
+    const pending = verifyPendingGoogleSignupCookie(jar.get(PENDING_GOOGLE_SIGNUP_COOKIE)?.value);
+    if (!pending) {
+      return fail("Your Google sign-up session has expired. Please continue with Google again.", 401);
+    }
+
+    const parsed = await parseJson(
+      req,
+      z.object({
+        password: z.string().min(10, "Password must be at least 10 characters.").max(200),
+        confirmPassword: z.string().min(1, "Please confirm your password.").max(200),
+      }),
+    );
+    if (parsed.error) return parsed.error;
+    if (parsed.data.password !== parsed.data.confirmPassword) {
+      return fail("Passwords do not match.", 400);
+    }
+
+    try {
+      const passwordHash = await hashPassword(parsed.data.password);
+      const now = new Date();
+      const result = await db.transaction(async (tx) => {
+        const existingRows = await tx
+          .select()
+          .from(users)
+          .where(or(eq(users.googleSub, pending.sub), eq(users.email, pending.email)))
+          .limit(1);
+
+        const existing = existingRows[0];
+        if (existing) {
+          const accountAction = decideGoogleAccountAction(existing, pending.sub);
+          if (accountAction === "disabled") return { error: "This account has been deactivated." as const, status: 403 as const };
+          if (accountAction === "mismatch") return { error: "This email is linked to a different Google account." as const, status: 409 as const };
+
+          await tx
+            .update(users)
+            .set({
+              googleSub: existing.googleSub ?? pending.sub,
+              passwordHash,
+              hasPassword: true,
+              emailVerifiedAt: existing.emailVerifiedAt ?? now,
+              lastLoginAt: now,
+              updatedAt: now,
+            })
+            .where(eq(users.id, existing.id));
+
+          return {
+            user: {
+              id: existing.id,
+              email: existing.email,
+              fullName: existing.fullName,
+              role: existing.role,
+            },
+            isNew: false,
+          };
+        }
+
+        const [created] = await tx
+          .insert(users)
+          .values({
+            email: pending.email,
+            fullName: pending.fullName,
+            passwordHash,
+            hasPassword: true,
+            googleSub: pending.sub,
+            emailVerifiedAt: now,
+            role: "student",
+            lastLoginAt: now,
+          })
+          .returning({ id: users.id });
+        if (!created) throw new Error("Failed to create Google user");
+
+        await tx.insert(studentProfiles).values({ userId: created.id, completion: 0 }).onConflictDoNothing();
+        await tx.insert(preferences).values({ userId: created.id }).onConflictDoNothing();
+
+        return {
+          user: {
+            id: created.id,
+            email: pending.email,
+            fullName: pending.fullName,
+            role: "student" as const,
+          },
+          isNew: true,
+        };
+      });
+
+      if ("error" in result && result.error) return fail(result.error, result.status);
+
+      await createSession(result.user.id, {
+        userAgent: req.headers.get("user-agent"),
+        ip,
+        rememberMe: true,
+      });
+      await logAudit({
+        userId: result.user.id,
+        action: result.isNew ? "auth.google_register" : "auth.google_complete_signup",
+        target: result.user.email,
+        ip,
+      });
+
+      const redirectTo = result.isNew ? "/profile" : pending.next;
+      const res = ok({ user: result.user, redirectTo }, result.isNew ? 201 : 200);
+      res.cookies.delete(PENDING_GOOGLE_SIGNUP_COOKIE);
+      return res;
+    } catch (e) {
+      return serverError("auth.complete_signup", e);
+    }
+  }
+
   return fail("Unknown auth action.", 404);
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ action: string }> }) {
   const { action } = await ctx.params;
+
+  if (action === "pending-signup") {
+    const jar = await cookies();
+    const pending = verifyPendingGoogleSignupCookie(jar.get(PENDING_GOOGLE_SIGNUP_COOKIE)?.value);
+    if (!pending) return ok({ pending: null });
+    return ok({ pending: { email: pending.email, fullName: pending.fullName } });
+  }
 
   if (action === "bootstrap") {
     try {

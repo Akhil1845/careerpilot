@@ -12,6 +12,17 @@ export type OAuthStatePayload = {
 };
 
 export const OAUTH_COOKIE = "cp_oauth_state";
+export const PENDING_GOOGLE_SIGNUP_COOKIE = "cp_google_pending";
+
+export type PendingGoogleSignupPayload = {
+  email: string;
+  fullName: string;
+  sub: string;
+  next: string;
+  mode: OAuthMode;
+  userId?: number;
+  exp: number;
+};
 
 function oauthSigningKey(): Buffer {
   const material = process.env.GOOGLE_CLIENT_SECRET || process.env.DATABASE_URL || process.cwd();
@@ -157,4 +168,54 @@ export function buildGoogleAuthUrl(params: { clientId: string; redirectUri: stri
     prompt: "select_account",
   });
   return `https://accounts.google.com/o/oauth2/v2/auth?${qs.toString()}`;
+}
+
+/** Seal a Google-verified identity in an HMAC-signed cookie value for /complete-signup. */
+export function createPendingGoogleSignupCookie(payload: Omit<PendingGoogleSignupPayload, "exp">): string {
+  const full: PendingGoogleSignupPayload = {
+    email: payload.email.trim().toLowerCase(),
+    fullName: payload.fullName.trim().slice(0, 120) || "Student",
+    sub: payload.sub.trim(),
+    next: sanitizeNextPath(payload.next, "/dashboard"),
+    mode: payload.mode === "register" ? "register" : "login",
+    ...(typeof payload.userId === "number" ? { userId: payload.userId } : {}),
+    exp: Date.now() + 15 * 60_000,
+  };
+  const encoded = base64Url(Buffer.from(JSON.stringify(full), "utf8"));
+  return `${encoded}.${sign(encoded)}`;
+}
+
+/** Verify and decode the sealed pending Google signup cookie. */
+export function verifyPendingGoogleSignupCookie(cookieValue: string | undefined): PendingGoogleSignupPayload | null {
+  if (!cookieValue) return null;
+  const dot = cookieValue.indexOf(".");
+  if (dot <= 0) return null;
+  const encoded = cookieValue.slice(0, dot);
+  const sig = cookieValue.slice(dot + 1);
+  const expectedSig = sign(encoded);
+  const a = Buffer.from(sig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+
+  let payload: PendingGoogleSignupPayload;
+  try {
+    const raw = Buffer.from(encoded.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    payload = JSON.parse(raw) as PendingGoogleSignupPayload;
+  } catch {
+    return null;
+  }
+  if (!payload || typeof payload.email !== "string" || typeof payload.sub !== "string" || typeof payload.fullName !== "string") {
+    return null;
+  }
+  if (!payload.email.trim() || !payload.sub.trim()) return null;
+  if (typeof payload.exp !== "number" || payload.exp < Date.now()) return null;
+
+  return {
+    ...payload,
+    email: payload.email.trim().toLowerCase(),
+    fullName: payload.fullName.trim().slice(0, 120) || "Student",
+    sub: payload.sub.trim(),
+    next: sanitizeNextPath(payload.next, "/dashboard"),
+    mode: payload.mode === "register" ? "register" : "login",
+  };
 }

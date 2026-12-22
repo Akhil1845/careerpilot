@@ -49,13 +49,19 @@ function RegisterForm() {
     setLoading(true);
     setErrors([]);
     try {
-      const res = await api.post<{ verificationEmailSent?: boolean }>("/api/auth/register", {
+      const res = await api.post<{ verificationEmailSent?: boolean; existingAccount?: boolean; redirectTo?: string }>("/api/auth/register", {
         fullName,
         email,
         password,
         ...(adminCode ? { adminCode } : {}),
         ...(makeFirstAdmin ? { makeFirstAdmin: true } : {}),
       });
+      if (res.existingAccount) {
+        push("Welcome back! Signed in to your existing account.", "success");
+        router.push(res.redirectTo || "/dashboard");
+        router.refresh();
+        return;
+      }
       push(
         res.verificationEmailSent
           ? "Account created! Check your email for a verification link."

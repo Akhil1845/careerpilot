@@ -6,9 +6,11 @@ import {
   buildGoogleAuthUrl,
   canonicalOAuthStartUrl,
   createOAuthState,
+  createPendingGoogleSignupCookie,
   decideGoogleAccountAction,
   sanitizeNextPath,
   verifyOAuthState,
+  verifyPendingGoogleSignupCookie,
 } from "../src/lib/oauth.ts";
 
 describe("normalizeDatabaseUrl", () => {
@@ -117,5 +119,26 @@ describe("Google OAuth state and PKCE", () => {
       if (prevRedirect === undefined) delete process.env.GOOGLE_REDIRECT_URI;
       else process.env.GOOGLE_REDIRECT_URI = prevRedirect;
     }
+  });
+
+  it("seals and verifies pending Google signup cookies and rejects tampering", () => {
+    const sealed = createPendingGoogleSignupCookie({
+      email: "New.User@Example.COM ",
+      fullName: "New User",
+      sub: "google-sub-123",
+      mode: "register",
+      next: "https://evil.example/phish",
+    });
+    const verified = verifyPendingGoogleSignupCookie(sealed);
+    assert.ok(verified);
+    assert.equal(verified.email, "new.user@example.com");
+    assert.equal(verified.fullName, "New User");
+    assert.equal(verified.sub, "google-sub-123");
+    assert.equal(verified.mode, "register");
+    assert.equal(verified.next, "/dashboard");
+
+    assert.equal(verifyPendingGoogleSignupCookie(undefined), null);
+    assert.equal(verifyPendingGoogleSignupCookie(`${sealed}x`), null);
+    assert.equal(verifyPendingGoogleSignupCookie("not-a-valid-cookie"), null);
   });
 });
